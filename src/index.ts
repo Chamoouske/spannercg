@@ -2593,6 +2593,31 @@ export class CodeGraph {
     return resolveWriterTargetSync(this.projectRoot) !== null;
   }
 
+  /**
+   * sqlite profile (PER-162): record this project in the local registry file
+   * (folder, languages, head sha, symbol catalog, job history). null when the
+   * machine does not run the sqlite profile; writer-mode only.
+   */
+  async recordInSqliteRegistry(kind: 'index' | 'sync'): Promise<import('./registry/sqlite-registry-sync').SqliteRecordResult | null> {
+    if (this.attachMode) return null;
+    const sync = await import('./registry/sqlite-registry-sync');
+    const registryPath = sync.resolveSqliteRegistryPath();
+    if (!registryPath) return null;
+    const languages = Object.entries(this.queries.getStats().filesByLanguage)
+      .filter(([, n]) => Number(n) > 0)
+      .map(([l]) => l)
+      .sort();
+    return sync.recordProjectInSqliteRegistry({
+      registryPath,
+      projectRoot: this.projectRoot,
+      graphDatabase: getDatabasePath(this.projectRoot),
+      raw: this.db.getDb() as never,
+      queries: this.queries,
+      languages,
+      kind,
+    });
+  }
+
   /** Whether this instance serves reads from a shared Spanner database. */
   isAttached(): boolean {
     return this.attachMode;

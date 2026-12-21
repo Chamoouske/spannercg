@@ -23,8 +23,11 @@
 
 import type { SpannerBackendKind } from '../db/connection-profile';
 
+/** Where the registry lives: a Spanner instance, or a local SQLite file. */
+export type PortalBackendKind = SpannerBackendKind | 'sqlite';
+
 export interface InstanceSummary {
-  backend: SpannerBackendKind;
+  backend: PortalBackendKind;
   endpoint?: string | null;
   project: string | null;
   instance: string;

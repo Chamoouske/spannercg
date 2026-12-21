@@ -77,10 +77,13 @@ export function renderInstanceStatus(
   const instLabel = isOmni ? formatSpannerBackendLabel(instance) : instance.instance;
   const lines: string[] = [];
   lines.push('');
-  lines.push('SpannerCG Status — shared instance');
+  const isSqlite = instance.backend === 'sqlite';
+  lines.push(isSqlite ? 'SpannerCG Status — local registry (SQLite)' : 'SpannerCG Status — shared instance');
   lines.push('');
   lines.push(
-    isOmni
+    isSqlite
+      ? `Backend:   sqlite (no Google Cloud)`
+      : isOmni
       ? `Instance:  ${instLabel}`
       : `Instance:  ${instance.instance}${instance.project && instance.project !== '—' ? `   (project ${instance.project})` : ''}`
   );
@@ -180,12 +183,13 @@ export function renderRepoDetail(repo: RepoSummary, data: PortalData): string {
   // repo card is self-sufficient for gcloud/console lookups).
   const isOmni = isOmniConfig(data.instance);
   const instLabel = isOmni ? formatSpannerBackendLabel(data.instance) : data.instance.instance;
+  const isSqliteLoc = data.instance.backend === 'sqlite';
   lines.push('Location:');
-  if (!isOmni && data.instance.project && data.instance.project !== '—') {
+  if (!isOmni && !isSqliteLoc && data.instance.project && data.instance.project !== '—') {
     lines.push(`  GCP project:      ${data.instance.project}`);
   }
-  lines.push(`  Spanner instance: ${instLabel}`);
-  lines.push(`  Graph database:   ${identity.graphDatabase}`);
+  lines.push(isSqliteLoc ? `  Registry file:    ${instLabel}` : `  Spanner instance: ${instLabel}`);
+  lines.push(`  ${isSqliteLoc ? 'Graph file:       ' : 'Graph database:   '}${identity.graphDatabase}`);
   lines.push('');
   lines.push('Scale:');
   lines.push(`  Files:   ${fmt(scale.files)}`);

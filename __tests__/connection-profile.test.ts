@@ -22,6 +22,7 @@ import {
   serializePushWorkerProfile,
   parsePushWorkerProfile,
   defaultSqlitePaths,
+  assertSqlitePathResolvesLocally,
 } from '../src/db/connection-profile';
 import { globalConfigDir, writeGlobalConfig, writeConnectionProfile, readGlobalConfig } from '../src/setup/global-config';
 import { runEngineerSetup, type EngineerPrompter } from '../src/setup/engineer';
@@ -623,6 +624,93 @@ describe('sqlite backend profile', () => {
       for (const name of ['nul', 'CON', 'com1.db', 'lpt9']) {
         expect(() => resolveConnectionProfile(makeEnv({ ...base, SPANNERCG_SQLITE_REGISTRY: path.join(configHome, name) }))).toThrow(SpannerConfigError);
       }
+    });
+
+    it.runIf(process.platform === 'win32')('rejects alternate data streams, "con:" and reserved names in ANY path segment', () => {
+      const base = { SPANNERCG_SPANNER_BACKEND: 'sqlite' };
+      const bad = [
+        path.join(configHome, 'registry.db') + ':stream',
+        path.join(configHome, 'registry.db') + ':stream:$DATA',
+        'C:\\con:',
+        path.join(configHome, 'nul', 'registry.db'),
+        path.join(configHome, 'con.d', 'registry.db'),
+        path.join(configHome, 'AUX ', 'registry.db'),
+        path.join(configHome, 'COM\u00b9', 'registry.db'),
+        path.join(configHome, 'CONIN$'),
+      ];
+      for (const registryPath of bad) {
+        expect(() => resolveConnectionProfile(makeEnv({ ...base, SPANNERCG_SQLITE_REGISTRY: registryPath })), registryPath).toThrow(SpannerConfigError);
+      }
+      // Ordinary names that merely contain a reserved word stay valid.
+      expect(resolveConnectionProfile(makeEnv({ ...base, SPANNERCG_SQLITE_REGISTRY: path.join(configHome, 'console', 'auxiliary.db') }))?.profile)
+        .toEqual({ backend: 'sqlite', registryPath: path.join(configHome, 'console', 'auxiliary.db') });
+    });
+
+    describe('assertSqlitePathResolvesLocally', () => {
+      it('rejects a link that lands on a UNC share or a device, even when the text looks local', () => {
+        const target = path.join(configHome, 'linked', 'registry.db');
+        expect(() => assertSqlitePathResolvesLocally(target, { realpath: () => '\\\\fileserver\\share\\dir' })).toThrow(/UNC|network/);
+        expect(() => assertSqlitePathResolvesLocally(target, { realpath: () => '//server/share/x' })).toThrow(SpannerConfigError);
+        expect(() => assertSqlitePathResolvesLocally(target, { realpath: () => '\\\\.\\PhysicalDrive0' })).toThrow(SpannerConfigError);
+      });
+
+      it('accepts local targets, including the \\\\?\\C: long-path form and a file that does not exist yet', () => {
+        const target = path.join(configHome, 'sub', 'registry.db');
+        expect(() => assertSqlitePathResolvesLocally(target, { realpath: () => configHome })).not.toThrow();
+        expect(() => assertSqlitePathResolvesLocally(target, { realpath: () => '\\\\?\\C:\\data' })).not.toThrow();
+        expect(() => assertSqlitePathResolvesLocally(target)).not.toThrow();
+      });
+
+      it('walks up to the deepest existing ancestor', () => {
+        const seen: string[] = [];
+        const existing = path.join(configHome, 'sub');
+        assertSqlitePathResolvesLocally(path.join(existing, 'a', 'b', 'registry.db'), {
+          realpath: (p) => { seen.push(p); if (p === existing) return existing; throw new Error('ENOENT'); },
+        });
+        expect(seen[seen.length - 1]).toBe(existing);
+      });
+
+      it('refuses a dangling link (target does not resolve) instead of walking up to the parent', () => {
+        const target = path.join(configHome, 'offline-share', 'registry.db');
+        const calls: string[] = [];
+        expect(() => assertSqlitePathResolvesLocally(target, {
+          realpath: (p) => { calls.push(p); throw new Error('ENOENT'); },
+          lstat: (p) => (p === path.join(configHome, 'offline-share') ? {} : null),
+        })).toThrow(/does not resolve/);
+        // a plain missing path (no entry at all) still walks up and passes
+        expect(() => assertSqlitePathResolvesLocally(target, {
+          realpath: (p) => { if (p === configHome) return configHome; throw new Error('ENOENT'); },
+          lstat: () => null,
+        })).not.toThrow();
+      });
+
+      it('refuses a REAL dangling link when the OS lets us create one', () => {
+        const link = path.join(configHome, 'dangling');
+        try {
+          fs.symlinkSync(path.join(configHome, 'nowhere-at-all'), link, 'junction');
+        } catch {
+          return; // no privilege to create links here: the injected cases above cover the logic
+        }
+        expect(() => assertSqlitePathResolvesLocally(path.join(link, 'registry.db'))).toThrow(SpannerConfigError);
+      });
+
+      it('rejects a path that exists but is not a regular file', () => {
+        expect(() => assertSqlitePathResolvesLocally(configHome)).toThrow(/not a regular file/);
+        expect(() => assertSqlitePathResolvesLocally(path.join(configHome, 'x.db'), { stat: () => ({ isFile: () => false }) })).toThrow(SpannerConfigError);
+      });
+
+      it('rejects a REAL symlink to a UNC path when the OS lets us create one', () => {
+        const link = path.join(configHome, 'unclink');
+        try {
+          fs.symlinkSync('\\\\localhost\\c$', link, 'junction');
+        } catch {
+          return; // no privilege to create links here: the injected-realpath cases above cover the logic
+        }
+        let real = '';
+        try { real = fs.realpathSync.native(link); } catch { return; }
+        if (!/^[\\/]{2}/.test(real)) return;
+        expect(() => assertSqlitePathResolvesLocally(path.join(link, 'registry.db'))).toThrow(SpannerConfigError);
+      });
     });
 
     it('a sqlite profile hides itself from the Spanner coordinate resolvers', async () => {

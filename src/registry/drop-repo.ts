@@ -23,6 +23,7 @@
  */
 
 import { RegistryStore } from './registry-store';
+import type { RegistryStoreLike } from './sqlite-registry-store';
 import { SpannerStore } from '../db/spanner-store';
 import type { SpannerBackendConfig } from '../db/spanner-config';
 import { removeConfigKeys } from '../project-config';
@@ -48,7 +49,7 @@ export interface DropPlan {
 }
 
 export async function planDropRepo(
-  reg: RegistryStore,
+  reg: Pick<RegistryStoreLike, 'getRepo' | 'countRepoData' | 'listRecentJobs'>,
   repoId: string,
   opts?: { localGraphDatabase?: string | null; nowMs?: number }
 ): Promise<DropPlan> {

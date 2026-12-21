@@ -68,6 +68,9 @@ export function defaultSqlitePaths(env: NodeJS.ProcessEnv = process.env): { regi
   return { registryPath: path.join(globalConfigDir(env), DEFAULT_SQLITE_REGISTRY_FILE) };
 }
 
+/** CON, PRN, AUX, NUL, COM1-9, LPT1-9, CONIN$, CONOUT$ — with or without an extension, trailing dots or spaces. */
+const WINDOWS_RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3]|conin\$|conout\$)(?:[. ].*)?$/i;
+
 /** Validate a SQLite file path: non-empty, absolute (a relative one would depend on the cwd). */
 function validateSqlitePath(label: string, value: string, where: string): string {
   const v = value.trim();
@@ -86,8 +89,20 @@ function validateSqlitePath(label: string, value: string, where: string): string
   if (!path.isAbsolute(v)) {
     throw new SpannerConfigError(`Invalid SQLite ${label} "${v}" in ${where}: use an absolute path.`);
   }
-  if (process.platform === 'win32' && /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(path.basename(v))) {
-    throw new SpannerConfigError(`Invalid SQLite ${label} "${v}" in ${where}: reserved device name.`);
+  if (process.platform === 'win32') {
+    // Alternate data streams ("file.db:stream") and device names ("con:"):
+    // the only legal ':' in an absolute Windows path is the drive letter.
+    if (v.slice(2).includes(':')) {
+      throw new SpannerConfigError(
+        `Invalid SQLite ${label} "${v}" in ${where}: ':' is only allowed in the drive letter (no alternate data streams or "con:" style names).`
+      );
+    }
+    // Reserved device names are reserved in EVERY path segment ("nul\\x.db" or
+    // "con.d\\x.db" hit the device, not a file).
+    const segments = v.slice(2).split(/[\\/]+/).filter(Boolean);
+    if (segments.some((seg) => WINDOWS_RESERVED_NAME.test(seg))) {
+      throw new SpannerConfigError(`Invalid SQLite ${label} "${v}" in ${where}: reserved device name in the path.`);
+    }
   }
   return path.normalize(v);
 }
@@ -669,4 +684,52 @@ export function parsePushWorkerProfile(raw: string | undefined): SpannerConnecti
     endpoint: typeof obj.endpoint === 'string' ? obj.endpoint : undefined,
     registryPath: typeof obj.registryPath === 'string' ? obj.registryPath : undefined,
   });
+}
+
+/**
+ * Re-check a SQLite file path against what it REALLY points to: a symlink (or
+ * junction) in the path can lead to a network share (UNC) or a device even
+ * when the text of the path is a plain local one. Resolves the deepest
+ * existing ancestor (the file itself may not exist yet) and rejects UNC and
+ * device targets and, when the file exists, anything that is not a regular
+ * file. `realpath` and `stat` are injectable for tests.
+ */
+export function assertSqlitePathResolvesLocally(
+  filePath: string,
+  deps: {
+    realpath?: (p: string) => string;
+    stat?: (p: string) => { isFile(): boolean } | null;
+    /** Does the item exist as a link/entry itself, even when its target does not resolve? */
+    lstat?: (p: string) => unknown | null;
+  } = {}
+): void {
+  const realpath = deps.realpath ?? ((p: string) => fs.realpathSync.native(p));
+  const stat = deps.stat ?? ((p: string) => { try { return fs.statSync(p); } catch { return null; } });
+  const lstat = deps.lstat ?? ((p: string) => { try { return fs.lstatSync(p); } catch { return null; } });
+  let probe = path.resolve(filePath);
+  let resolved: string | null = null;
+  for (;;) {
+    try { resolved = realpath(probe); break; } catch {
+      // realpath fails for a path that does not exist yet (fine: try the parent)
+      // AND for a dangling link, e.g. one to an offline UNC share. An entry that
+      // exists but does not resolve is the second case: refuse it.
+      if (lstat(probe)) {
+        throw new SpannerConfigError(
+          `SQLite path "${filePath}" goes through "${probe}", a link that does not resolve (a network share that is offline, or a missing target): refusing it.`
+        );
+      }
+    }
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+  if (resolved && /^[\\/]{2}(?!\?[\\/][A-Za-z]:)/.test(resolved)) {
+    throw new SpannerConfigError(
+      `SQLite path "${filePath}" resolves to "${resolved}": network (UNC) and device targets are not allowed, even through a link.`
+    );
+  }
+  const st = stat(filePath);
+  if (st && !st.isFile()) {
+    throw new SpannerConfigError(`SQLite path "${filePath}" exists but is not a regular file.`);
+  }
 }

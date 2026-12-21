@@ -21,6 +21,7 @@
  * degrade to "—". Nothing here touches the hot push path.
  */
 
+import * as fs from 'fs';
 import type { GraphStats } from '../types';
 import {
   RegistryStore,
@@ -46,6 +47,7 @@ import {
   tsToMs,
 } from './metrics';
 import type {
+  PortalBackendKind,
   InstanceSummary,
   JobSummary,
   PortalData,
@@ -77,7 +79,7 @@ export interface GraphSample {
 /** Injected reads. The real adapter backs these with Spanner; tests fake them. */
 export interface PortalSources {
   instance: {
-    backend?: SpannerBackendKind;
+    backend?: PortalBackendKind;
     endpoint?: string | null;
     project: string | null;
     instance: string;
@@ -279,14 +281,15 @@ export async function buildPortalData(src: PortalSources): Promise<PortalData> {
     totalBytes += repo.scale.indexedBytes;
   }
 
-  const isOmni = isOmniConfig(src.instance);
+  const isSqlite = src.instance.backend === 'sqlite';
+  const isOmni = !isSqlite && isOmniConfig(src.instance as { backend?: SpannerBackendKind; endpoint?: string | null });
   const instance: InstanceSummary = {
-    backend: isOmni ? 'omni' : 'cloud',
+    backend: isSqlite ? 'sqlite' : isOmni ? 'omni' : 'cloud',
     ...(isOmni ? { endpoint: src.instance.endpoint ?? DEFAULT_OMNI_ENDPOINT } : {}),
     project: isOmni ? null : (src.instance.project ?? '—'),
     instance: src.instance.instance,
     registryDatabase: src.instance.registryDatabase,
-    edition: src.instance.edition ?? (isOmni ? 'OMNI' : null),
+    edition: src.instance.edition ?? (isSqlite ? 'SQLite' : isOmni ? 'OMNI' : null),
     processingUnits: isOmni ? null : (src.instance.processingUnits ?? null),
     repoCount: repos.length,
     totalNodes,
@@ -367,5 +370,72 @@ async function sampleGraphDb(
     return null;
   } finally {
     if (store) await store.close().catch(() => {});
+  }
+}
+
+/** SQLite-profile adapter (PER-162): the registry is one local file and each
+ *  repo's graph is the project's own `.spannercg/spannercg.db`, found through
+ *  the `root_path` the registry recorded. No Spanner client is involved. */
+export async function collectSqlitePortalData(
+  cfg: { registryPath: string; nowMs: number },
+): Promise<PortalData> {
+  const { SqliteRegistryStore } = await import('../registry/sqlite-registry-store');
+  const registry = SqliteRegistryStore.openOrCreate(cfg.registryPath);
+  const sources: PortalSources = {
+    instance: {
+      backend: 'sqlite',
+      endpoint: null,
+      project: null,
+      instance: cfg.registryPath,
+      registryDatabase: cfg.registryPath,
+      edition: 'SQLite',
+      processingUnits: null,
+    },
+    nowMs: cfg.nowMs,
+    listRepos: () => registry.listRepos(),
+    listRecentJobs: (repoId) => registry.listRecentJobs(repoId),
+    getJobEvents: (repoId, jobId) => registry.getJobEvents(repoId, jobId),
+    sampleGraph: (repo) => sampleSqliteGraph(repo),
+  };
+  try {
+    return await buildPortalData(sources);
+  } finally {
+    await registry.close().catch(() => {});
+  }
+}
+
+/** Read-only sample of a project's own graph file. null — never a throw — when
+ *  the folder moved, the file is gone or it cannot be opened. */
+async function sampleSqliteGraph(repo: RegistryRepoRow & { root_path?: string | null }): Promise<GraphSample | null> {
+  if (!repo.root_path) return null;
+  let opened: import('../db/sqlite-adapter').SqliteDatabase | null = null;
+  try {
+    const { getDatabasePath } = await import('../db');
+    const { createDatabase } = await import('../db/sqlite-adapter');
+    const { QueryBuilder } = await import('../db/queries');
+    const dbPath = getDatabasePath(repo.root_path);
+    if (!fs.existsSync(dbPath)) return null;
+    const db = createDatabase(dbPath, { readOnly: true }).db;
+    opened = db;
+    const stats = new QueryBuilder(db).getStats();
+    let indexedAtMs: number | null = null;
+    try {
+      const r = db.prepare('SELECT MAX(indexed_at) AS m FROM files').get();
+      indexedAtMs = r?.m != null ? Number(r.m) : null;
+    } catch { /* older schema: freshness falls back to the registry */ }
+    return {
+      stats,
+      unresolvedRefs: null,
+      unresolvedDistinct: null,
+      topUnresolvedRefs: [],
+      edgesByProvenance: [],
+      dominantFile: null,
+      indexedAtMs,
+      schemaVersion: null,
+    };
+  } catch {
+    return null;
+  } finally {
+    try { opened?.close(); } catch { /* ignore */ }
   }
 }

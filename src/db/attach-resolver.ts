@@ -114,7 +114,7 @@ export function gitOriginSlug(projectRoot: string): string | null {
     ? url.replace(/^[a-z+]+:\/\/[^/]+\//i, '')
     : url.replace(/^[^:@]+@[^:]+:/, '');
   if (pathPart === url) return null; // neither shape matched
-  const slug = pathPart.replace(/\.git\/?$/, '').replace(/^\/+|\/+$/g, '');
+  const slug = pathPart.replace(/[?#].*$/, '').replace(/\.git\/?$/, '').replace(/^\/+|\/+$/g, '');
   // Keep the last two segments (host paths can nest, e.g. gitlab groups).
   const segs = slug.split('/').filter(Boolean);
   if (segs.length < 2) return null;

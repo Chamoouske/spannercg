@@ -977,7 +977,7 @@ program
           const { runInstallerWithOptions } = await import('../installer');
           // Wire only the MCP server: no auto-allow rules and no prompt hook unless the
           // person says yes (interactive), and never `npm install -g` of the Google package.
-          if (unattended) await runInstallerWithOptions({ yes: true, autoAllow: false, promptHook: false, installCli: false });
+          if (unattended) await runInstallerWithOptions({ yes: true, autoAllow: false, promptHook: 'leave', installCli: false });
           else await runInstallerWithOptions({ installCli: false });
         },
         effectiveBackend: () => {

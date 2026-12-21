@@ -78,7 +78,7 @@ export interface RunInstallerOptions {
    */
   yes?: boolean;
   /** Skip every question about adding the Claude Code prompt hook; use this value. */
-  promptHook?: boolean;
+  promptHook?: boolean | 'leave';
   /**
    * `false` skips the "npm install -g @google-cloud/spannercg" step. Used by the sqlite
    * setup: that published package has no sqlite backend, so installing it would
@@ -87,14 +87,23 @@ export interface RunInstallerOptions {
   installCli?: boolean;
 }
 
-/** Is `cmd` resolvable on PATH? (`where` on Windows, `command -v` elsewhere) */
-export function isOnPath(cmd: string): boolean {
-  try {
-    execSync(process.platform === 'win32' ? `where ${cmd}` : `command -v ${cmd}`, { stdio: 'ignore', windowsHide: true, timeout: 10_000 });
-    return true;
-  } catch {
-    return false;
+/**
+ * Is `cmd` an executable file in a PATH directory? Walks PATH with fs only (PATHEXT on
+ * Windows) and starts no process, so nothing in the current directory can run.
+ */
+export function isOnPath(cmd: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const win = process.platform === 'win32';
+  const dirs = (env.PATH ?? env.Path ?? '').split(path.delimiter).filter((d) => d && path.isAbsolute(d));
+  const exts = win ? ['', ...(env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)] : [''];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      try {
+        const st = fs.statSync(path.join(dir, cmd + ext));
+        if (st.isFile() && (win || (st.mode & 0o111) !== 0)) return true;
+      } catch { /* not here */ }
+    }
   }
+  return false;
 }
 
 /**
@@ -219,7 +228,9 @@ export async function runInstallerWithOptions(opts: RunInstallerOptions): Promis
   // other targets ignore the option. `undefined` (no Claude / not asked) leaves
   // any existing hook untouched.
   let promptHook: boolean | undefined;
-  if (opts.promptHook !== undefined) {
+  if (opts.promptHook === 'leave') {
+    promptHook = undefined; // keep whatever the user already chose with `spannercg install`
+  } else if (opts.promptHook !== undefined) {
     promptHook = opts.promptHook;
   } else if (targets.some((t) => t.id === 'claude')) {
     if (useDefaults) {

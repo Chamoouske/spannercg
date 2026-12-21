@@ -16,7 +16,7 @@ import { runSqliteSetup, confirmLeaveSqlite } from '../src/setup/sqlite';
 import { validateSetupFlags, runOmniSetup } from '../src/setup/omni';
 import { runSetup } from '../src/setup/wizard';
 import { runEngineerSetup, ENGINEER_CANCEL } from '../src/setup/engineer';
-import { runInstallerWithOptions } from '../src/installer';
+import { runInstallerWithOptions, isOnPath } from '../src/installer';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -333,7 +333,7 @@ describe('installer without the Google npm package (blockers 1 and 2)', () => {
     process.env.USERPROFILE = home;
     process.env.PATH = bin + path.delimiter + (process.env.PATH ?? '');
     try {
-      await runInstallerWithOptions({ yes: true, autoAllow: false, promptHook: false, installCli: false, target: 'claude', location: 'global' });
+      await runInstallerWithOptions({ yes: true, autoAllow: false, promptHook: 'leave', installCli: false, target: 'claude', location: 'global' });
       expect(fs.existsSync(marker)).toBe(false);
       const claudeJson = JSON.parse(fs.readFileSync(path.join(home, '.claude.json'), 'utf8'));
       expect(claudeJson.mcpServers?.spannercg).toBeTruthy();
@@ -346,5 +346,62 @@ describe('installer without the Google npm package (blockers 1 and 2)', () => {
       for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
       fs.rmSync(root, { recursive: true, force: true });
     }
+  }, 30000);
+});
+
+describe('isOnPath starts no process', () => {
+  it('finds an executable in PATH by walking directories, and ignores the current directory', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-path-'));
+    const bin = path.join(root, 'bin');
+    const cwdDir = path.join(root, 'cwd');
+    fs.mkdirSync(bin); fs.mkdirSync(cwdDir);
+    const name = 'cg-fake-tool';
+    const file = process.platform === 'win32' ? name + '.cmd' : name;
+    fs.writeFileSync(path.join(bin, file), '@echo off\r\n', { mode: 0o755 });
+    // A planted where.cmd / where in the cwd must never run.
+    const marker = path.join(root, 'where-ran.txt');
+    fs.writeFileSync(path.join(cwdDir, 'where.cmd'), `@echo off\r\necho ran>"${marker}"\r\n`);
+    fs.writeFileSync(path.join(cwdDir, 'where'), `#!/bin/sh\necho ran > "${marker}"\n`, { mode: 0o755 });
+    const prevCwd = process.cwd();
+    const prevNd = process.env.NoDefaultCurrentDirectoryInExePath;
+    delete process.env.NoDefaultCurrentDirectoryInExePath;
+    try {
+      process.chdir(cwdDir);
+      const env = { ...process.env, PATH: bin };
+      expect(isOnPath(name, env)).toBe(true);
+      expect(isOnPath('cg-not-there', env)).toBe(false);
+      expect(isOnPath(name, { ...process.env, PATH: '' })).toBe(false);
+      expect(fs.existsSync(marker)).toBe(false);
+    } finally {
+      process.chdir(prevCwd);
+      if (prevNd !== undefined) process.env.NoDefaultCurrentDirectoryInExePath = prevNd;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('the sqlite setup leaves the prompt hook as the user chose', () => {
+  const hookState = async (preInstall: boolean) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-hook-'));
+    const home = path.join(root, 'home');
+    fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+    process.env.HOME = home; process.env.USERPROFILE = home;
+    try {
+      if (preInstall) await runInstallerWithOptions({ yes: true, target: 'claude', location: 'global' });
+      await runInstallerWithOptions({ yes: true, autoAllow: false, promptHook: 'leave', installCli: false, target: 'claude', location: 'global' });
+      const f = path.join(home, '.claude', 'settings.json');
+      const text = fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
+      return { hook: /prompt-hook/.test(text), allow: text.includes('mcp__spannercg__') };
+    } finally {
+      for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  };
+  it('keeps a hook accepted earlier with `spannercg install`', async () => {
+    expect((await hookState(true)).hook).toBe(true);
+  }, 30000);
+  it('adds no hook and no allow rule on a fresh machine', async () => {
+    expect(await hookState(false)).toEqual({ hook: false, allow: false });
   }, 30000);
 });

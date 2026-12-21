@@ -119,6 +119,16 @@ M._load = function (req, ...rest) {
     expect(fs.existsSync(path.join(home, '.claude.json'))).toBe(true);
   }, 120000);
 
+  it('a where.cmd planted in the current directory is not run by setup', () => {
+    const marker = path.join(root, 'where-ran.txt');
+    fs.writeFileSync(path.join(root, 'where.cmd'), `@echo off\r\necho ran>"${marker}"\r\n`);
+    fs.writeFileSync(path.join(root, 'where'), `#!/bin/sh\necho ran > "${marker}"\n`, { mode: 0o755 });
+    delete env.NoDefaultCurrentDirectoryInExePath;
+    const r = cli(['setup', '--backend', 'sqlite']);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(fs.existsSync(marker)).toBe(false);
+  }, 120000);
+
   it('status after setup does not say that nothing is configured', () => {
     expect(cli(['setup', '--backend', 'sqlite', '--no-agents']).status).toBe(0);
     const proj = path.join(root, 'proj2');

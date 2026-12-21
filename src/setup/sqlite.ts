@@ -149,7 +149,7 @@ export async function runSqliteSetup(deps: SqliteSetupDeps): Promise<SqliteSetup
   } catch (err) {
     // An invalid environment must not abort after the profile is saved: report it and go on.
     prompt.error(
-      `The environment of this shell is invalid and would be rejected by spannercg: ${err instanceof Error ? err.message : String(err)}. ` +
+      `The environment of this shell is invalid and would be rejected by spannercg: ${(err instanceof Error ? err.message : String(err)).replace(/\.+$/, "")}. ` +
       'The saved setup is fine; fix or unset that variable.'
     );
   }

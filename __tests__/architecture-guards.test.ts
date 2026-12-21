@@ -52,6 +52,21 @@ describe('architecture guards (§5.2.4)', () => {
     expect(violations).toEqual([]);
   });
 
+  it('@google-cloud/spanner is an optional dependency, loaded lazily only inside spanner-client.ts', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf-8'));
+    expect(pkg.dependencies?.['@google-cloud/spanner']).toBeUndefined();
+    expect(pkg.optionalDependencies?.['@google-cloud/spanner']).toBeDefined();
+
+    const client = fs.readFileSync(path.join(ROOT_DIR, 'src/db/spanner-client.ts'), 'utf-8');
+    // No static import/export-from of the SDK (it would load it at require time).
+    expect(/^\s*(?:import|export)\b[^;]*from\s+['"]@google-cloud\/spanner['"]/m.test(client)).toBe(false);
+    // The only require() of the SDK lives inside loadSpannerModule().
+    const body = client.slice(client.indexOf('export function loadSpannerModule'));
+    const fnEnd = body.indexOf('\n}\n');
+    const outside = client.replace(body.slice(0, fnEnd), '');
+    expect(/require\s*\(\s*['"]@google-cloud\/spanner['"]\s*\)/.test(outside)).toBe(false);
+  });
+
   it('no .endpoint property reads exist in src/ outside connection-profile, spanner-client, setup, and portal display layers', () => {
     const allowed = new Set([
       'src/db/connection-profile.ts',

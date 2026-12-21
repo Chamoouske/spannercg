@@ -155,6 +155,11 @@ export interface SpannerModule {
 // Module loading & test injection
 // ---------------------------------------------------------------------------
 
+const SPANNER_SDK_MISSING_MESSAGE =
+  'The Spanner backend (cloud/omni) requires the optional "@google-cloud/spanner" package, ' +
+  'which is not installed. Install @google-cloud/spanner (npm install @google-cloud/spanner) ' +
+  'to use the spanner backend.';
+
 let injectedSpannerModule: SpannerModule | null = null;
 
 /**
@@ -169,6 +174,11 @@ export function isFakeSpannerModuleInjected(): boolean {
   return injectedSpannerModule !== null;
 }
 
+/**
+ * Loads the optional `@google-cloud/spanner` SDK on first use. It is declared
+ * in `optionalDependencies` and must never be imported at module load time:
+ * only Spanner-backed code paths (cloud/omni) call this.
+ */
 export function loadSpannerModule(): SpannerModule {
   if (injectedSpannerModule) return injectedSpannerModule;
   /* v8 ignore start */
@@ -176,13 +186,34 @@ export function loadSpannerModule(): SpannerModule {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     return require('@google-cloud/spanner') as SpannerModule;
   } catch (err) {
-    throw new Error(
-      'The Spanner backend requires the "@google-cloud/spanner" package. ' +
-      'Install it (npm install @google-cloud/spanner) and retry.',
-      { cause: err }
-    );
+    throw new Error(SPANNER_SDK_MISSING_MESSAGE, { cause: err });
   }
   /* v8 ignore stop */
+}
+
+/**
+ * Minimal structural view of the `grpc` namespace re-exported by `google-gax`.
+ * Declared locally so the build does not need `@grpc/grpc-js` types, which
+ * are only present when the optional Spanner SDK is installed.
+ */
+interface GrpcLike {
+  Client: new (
+    target: string,
+    credentials: unknown,
+    options: Record<string, unknown>
+  ) => { close(): void; makeUnaryRequest(...args: unknown[]): unknown };
+  credentials: { createInsecure(): unknown };
+  Metadata: new () => unknown;
+}
+
+/** gRPC transport bundled with the optional Spanner SDK (via `google-gax`). */
+function loadGrpc(): GrpcLike {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    return require('google-gax').grpc as GrpcLike;
+  } catch (err) {
+    throw new Error(SPANNER_SDK_MISSING_MESSAGE, { cause: err });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -265,8 +296,7 @@ export async function checkOmniHealth(
     typeof opts === 'number'
       ? opts
       : opts?.timeoutMs ?? DEFAULT_OMNI_HEALTH_TIMEOUT_MS;
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const grpc = require('google-gax').grpc as typeof import('@grpc/grpc-js');
+  const grpc = loadGrpc();
 
   const target = parsed.host === '::1' ? `[::1]:${parsed.port}` : `${parsed.host}:${parsed.port}`;
   const client = new grpc.Client(target, grpc.credentials.createInsecure(), {

@@ -41,7 +41,7 @@ import {
 import {
   toConnectionProfile,
   type SpannerBackendKind,
-  type SpannerConnectionProfile,
+  type SpannerBackendProfile,
 } from '../db/connection-profile';
 import {
   chunkByBudget,
@@ -191,7 +191,7 @@ export class RegistryStore {
     private readonly mod: SpannerModule,
     private readonly client: SpannerClient,
     private readonly db: SpannerDatabase,
-    private readonly profile: SpannerConnectionProfile
+    private readonly profile: SpannerBackendProfile
   ) {}
 
   private async ensureReady(): Promise<void> {

@@ -43,7 +43,7 @@ import {
   parseOmniEndpoint,
   SpannerConfigError,
   toConnectionProfile,
-  type SpannerConnectionProfile,
+  type SpannerBackendProfile,
 } from './connection-profile';
 
 export const PACKAGE_VERSION = CodeGraphPackageVersion;
@@ -127,7 +127,7 @@ export interface SpannerDatabaseAdminClient {
 }
 
 export interface SpannerClient {
-  readonly profile?: SpannerConnectionProfile;
+  readonly profile?: SpannerBackendProfile;
   instance(id: string): SpannerInstance;
   getDatabaseAdminClient?(): SpannerDatabaseAdminClient;
   close(): void;
@@ -536,7 +536,7 @@ export function recordOmniRpcError(endpointRaw: string, err: unknown): void {
  * its own deadline without caching the endpoint as healthy.
  */
 export async function ensureProfileHealthy(
-  profile: SpannerConnectionProfile,
+  profile: SpannerBackendProfile,
   opts?: { timeoutMs?: number }
 ): Promise<void> {
   if (profile.backend === 'omni' && !isFakeSpannerModuleInjected()) {
@@ -554,7 +554,7 @@ export async function ensureProfileHealthy(
  * Profile-level RPC error hook: when `profile` targets local Spanner Omni,
  * invalidates the cached health check on `UNAVAILABLE` / broken socket errors.
  */
-export function recordProfileRpcError(profile: SpannerConnectionProfile, err: unknown): void {
+export function recordProfileRpcError(profile: SpannerBackendProfile, err: unknown): void {
   if (profile.backend === 'omni') {
     recordOmniRpcError(profile.endpoint, err);
   }
@@ -571,7 +571,7 @@ export function recordProfileRpcError(profile: SpannerConnectionProfile, err: un
  * and re-probes periodically.
  */
 export async function withOmniHealthWatch<T>(
-  profile: SpannerConnectionProfile,
+  profile: SpannerBackendProfile,
   op: () => Promise<T>
 ): Promise<T> {
   if (profile.backend !== 'omni' || isFakeSpannerModuleInjected()) {
@@ -659,10 +659,10 @@ export interface CreateSpannerClientOptions {
 
 /**
  * Construct a `@google-cloud/spanner` client from a validated
- * `SpannerConnectionProfile`.
+ * `SpannerBackendProfile`.
  */
 export function createSpannerClient(
-  profileInput: SpannerConnectionProfile | { backend: 'omni'; endpoint: string; project?: 'default'; instance?: 'default' },
+  profileInput: SpannerBackendProfile | { backend: 'omni'; endpoint: string; project?: 'default'; instance?: 'default' },
   opts?: CreateSpannerClientOptions
 ): SpannerClient {
   const env = opts?.env ?? process.env;
@@ -699,7 +699,7 @@ export function createSpannerClient(
       // would otherwise route plaintext loopback gRPC through an HTTP proxy.
       'grpc.enable_http_proxy': 0,
     });
-    (client as { profile?: SpannerConnectionProfile }).profile = profile;
+    (client as { profile?: SpannerBackendProfile }).profile = profile;
     return client;
   }
 
@@ -708,7 +708,7 @@ export function createSpannerClient(
     userAgent: SPANNERCG_USER_AGENT,
     clientConfig: buildWriteDeadlineClientConfig(),
   });
-  (client as { profile?: SpannerConnectionProfile }).profile = profile;
+  (client as { profile?: SpannerBackendProfile }).profile = profile;
   return client;
 }
 

@@ -24,10 +24,10 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import type { SpannerBackendKind, SpannerConnectionProfile } from '../db/connection-profile';
+import type { ProfileBackendKind, SpannerConnectionProfile } from '../db/connection-profile';
 
 export interface GlobalSpannerConfig {
-  backend?: SpannerBackendKind;
+  backend?: ProfileBackendKind;
   project?: string;
   instance?: string;
   /** The shared registry database name (design default when absent). */
@@ -35,6 +35,10 @@ export interface GlobalSpannerConfig {
   /** Local Spanner Omni endpoint (host:port on loopback, e.g. localhost:15000).
    *  Absent for Google Cloud Spanner via ADC. Coordinates only; NEVER credentials. */
   endpoint?: string;
+  /** SQLite graph file (absolute path); only with `backend: 'sqlite'`. */
+  graphPath?: string;
+  /** SQLite registry file (absolute path); only with `backend: 'sqlite'`. */
+  registryPath?: string;
 }
 
 /** Resolve the config directory: `%APPDATA%\spannercg` on Windows, else
@@ -67,11 +71,13 @@ export function readGlobalConfig(env: NodeJS.ProcessEnv = process.env): GlobalSp
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       const c = parsed as Record<string, unknown>;
       return {
-        backend: c.backend === 'cloud' || c.backend === 'omni' ? c.backend : undefined,
+        backend: c.backend === 'cloud' || c.backend === 'omni' || c.backend === 'sqlite' ? c.backend : undefined,
         project: typeof c.project === 'string' ? c.project : undefined,
         instance: typeof c.instance === 'string' ? c.instance : undefined,
         registryDatabase: typeof c.registryDatabase === 'string' ? c.registryDatabase : undefined,
         endpoint: typeof c.endpoint === 'string' ? c.endpoint : undefined,
+        graphPath: typeof c.graphPath === 'string' ? c.graphPath : undefined,
+        registryPath: typeof c.registryPath === 'string' ? c.registryPath : undefined,
       };
     }
     process.stderr.write(`[spannercg] Warning: ignoring malformed config file at ${cfgPath} (expected a JSON object).\n`);
@@ -98,20 +104,39 @@ export function writeGlobalConfig(next: GlobalSpannerConfig, env: NodeJS.Process
   // Switch-safe cleanup: switching to omni drops cloud project/instance;
   // switching to cloud (or writing a cloud instance without endpoint) drops
   // any stale omni endpoint/backend and clears project if explicitly omitted.
-  if (next.backend === 'omni') {
+  if (next.backend === 'sqlite') {
     delete rawExisting.project;
     delete rawExisting.instance;
+    delete rawExisting.endpoint;
+  } else if (next.backend === 'omni') {
+    delete rawExisting.project;
+    delete rawExisting.instance;
+    delete rawExisting.graphPath;
+    delete rawExisting.registryPath;
   } else if (next.backend === 'cloud' || (next.instance !== undefined && next.endpoint === undefined)) {
     delete rawExisting.endpoint;
+    delete rawExisting.graphPath;
+    delete rawExisting.registryPath;
     if ('project' in next && next.project === undefined) {
       delete rawExisting.project;
     }
-    if (rawExisting.backend === 'omni' && next.backend === undefined) {
+    if ((rawExisting.backend === 'omni' || rawExisting.backend === 'sqlite') && next.backend === undefined) {
       delete rawExisting.backend;
     }
   }
 
-  const merged = { ...rawExisting, ...next };
+  const merged: Record<string, unknown> = { ...rawExisting, ...next };
+  // Final cleanup by the backend that will actually be on disk: `next` may
+  // carry stale keys (e.g. built from `...existing`) that the pre-merge
+  // cleanup above cannot remove.
+  if (merged.backend === 'sqlite') {
+    delete merged.project;
+    delete merged.instance;
+    delete merged.endpoint;
+  } else if (merged.backend === 'cloud' || merged.backend === 'omni') {
+    delete merged.graphPath;
+    delete merged.registryPath;
+  }
   // Drop undefined so the file stays clean.
   const clean = Object.fromEntries(Object.entries(merged).filter(([, v]) => v !== undefined));
   const p = globalConfigPath(env);
@@ -133,6 +158,17 @@ export function writeConnectionProfile(
   env: NodeJS.ProcessEnv = process.env
 ): string {
   const regOpt = opts?.registryDatabase !== undefined ? { registryDatabase: opts.registryDatabase } : {};
+  if (profile.backend === 'sqlite') {
+    return writeGlobalConfig(
+      {
+        backend: 'sqlite',
+        graphPath: profile.graphPath,
+        registryPath: profile.registryPath,
+        ...regOpt,
+      },
+      env
+    );
+  }
   if (profile.backend === 'omni') {
     return writeGlobalConfig(
       {
@@ -160,8 +196,8 @@ export function resolveGlobalDefault(env: NodeJS.ProcessEnv = process.env): Glob
   const file = readGlobalConfig(env);
   const envBackend = env.SPANNERCG_SPANNER_BACKEND?.trim();
   const hasEnvCloud = Boolean(env.SPANNERCG_SPANNER_INSTANCE || env.SPANNERCG_SPANNER_PROJECT);
-  const backend: SpannerBackendKind | undefined =
-    envBackend === 'cloud' || envBackend === 'omni'
+  const backend: ProfileBackendKind | undefined =
+    envBackend === 'cloud' || envBackend === 'omni' || envBackend === 'sqlite'
       ? envBackend
       : hasEnvCloud
         ? 'cloud'
@@ -172,5 +208,7 @@ export function resolveGlobalDefault(env: NodeJS.ProcessEnv = process.env): Glob
     instance: env.SPANNERCG_SPANNER_INSTANCE ?? file.instance,
     registryDatabase: env.SPANNERCG_REGISTRY_DATABASE ?? file.registryDatabase,
     endpoint: env.SPANNERCG_SPANNER_ENDPOINT ?? file.endpoint,
+    graphPath: env.SPANNERCG_SQLITE_GRAPH ?? file.graphPath,
+    registryPath: env.SPANNERCG_SQLITE_REGISTRY ?? file.registryPath,
   };
 }

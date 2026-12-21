@@ -21,8 +21,10 @@ import {
   formatSpannerBackendLabel,
   serializePushWorkerProfile,
   parsePushWorkerProfile,
+  defaultSqlitePaths,
 } from '../src/db/connection-profile';
-import { writeGlobalConfig, writeConnectionProfile } from '../src/setup/global-config';
+import { globalConfigDir, writeGlobalConfig, writeConnectionProfile, readGlobalConfig } from '../src/setup/global-config';
+import { runEngineerSetup, type EngineerPrompter } from '../src/setup/engineer';
 
 describe('resolveConnectionProfile (2-layer backend resolution)', () => {
   let configHome: string;
@@ -368,5 +370,255 @@ describe('toConnectionProfile / fromConnectionProfile / push worker serializatio
     expect(() =>
       parsePushWorkerProfile(JSON.stringify({ backend: 'cloud' }))
     ).toThrow(SpannerConfigError);
+  });
+});
+
+describe('sqlite backend profile', () => {
+  let configHome: string;
+
+  beforeEach(() => {
+    configHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-sqlite-prof-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(configHome, { recursive: true, force: true });
+  });
+
+  const makeEnv = (extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv => ({
+    XDG_CONFIG_HOME: configHome,
+    APPDATA: configHome,
+    ...extra,
+  });
+  const graph = () => path.join(configHome, 'data', 'my-graph.db');
+  const registry = () => path.join(configHome, 'data', 'my-registry.db');
+
+  it('defaults the files next to config.json (globalConfigDir)', () => {
+    const env = makeEnv();
+    const dir = globalConfigDir(env);
+    expect(defaultSqlitePaths(env)).toEqual({
+      graphPath: path.join(dir, 'graph.db'),
+      registryPath: path.join(dir, 'registry.db'),
+    });
+  });
+
+  describe('environment', () => {
+    it('SPANNERCG_SPANNER_BACKEND=sqlite alone uses the default paths', () => {
+      const env = makeEnv({ SPANNERCG_SPANNER_BACKEND: 'sqlite' });
+      expect(resolveConnectionProfile(env)).toEqual({
+        source: 'env',
+        profile: { backend: 'sqlite', ...defaultSqlitePaths(env) },
+      });
+    });
+
+    it('reads SPANNERCG_SQLITE_GRAPH / _REGISTRY and keeps the registry database selector', () => {
+      const env = makeEnv({
+        SPANNERCG_SPANNER_BACKEND: 'sqlite',
+        SPANNERCG_SQLITE_GRAPH: graph(),
+        SPANNERCG_SQLITE_REGISTRY: registry(),
+        SPANNERCG_REGISTRY_DATABASE: 'reg-x',
+      });
+      expect(resolveConnectionProfile(env)).toEqual({
+        source: 'env',
+        registryDatabase: 'reg-x',
+        profile: { backend: 'sqlite', graphPath: graph(), registryPath: registry() },
+      });
+    });
+
+    it('rejects Spanner coordinates, paths without the sqlite backend, and relative or empty paths', () => {
+      const base = { SPANNERCG_SPANNER_BACKEND: 'sqlite' };
+      for (const bad of [
+        { SPANNERCG_SPANNER_INSTANCE: 'i1' },
+        { SPANNERCG_SPANNER_PROJECT: 'p1' },
+        { SPANNERCG_SPANNER_ENDPOINT: 'localhost:15000' },
+      ]) {
+        expect(() => resolveConnectionProfile(makeEnv({ ...base, ...bad }))).toThrow(/cannot be used with SPANNERCG_SPANNER_BACKEND=sqlite/);
+      }
+      expect(() => resolveConnectionProfile(makeEnv({ SPANNERCG_SQLITE_GRAPH: graph() }))).toThrow(/require SPANNERCG_SPANNER_BACKEND=sqlite/);
+      expect(() => resolveConnectionProfile(makeEnv({ SPANNERCG_SPANNER_BACKEND: 'cloud', SPANNERCG_SPANNER_INSTANCE: 'i1', SPANNERCG_SQLITE_REGISTRY: registry() }))).toThrow(/require SPANNERCG_SPANNER_BACKEND=sqlite/);
+      expect(() => resolveConnectionProfile(makeEnv({ ...base, SPANNERCG_SQLITE_GRAPH: 'rel/graph.db' }))).toThrow(/absolute path/);
+      expect(() => resolveConnectionProfile(makeEnv({ ...base, SPANNERCG_SQLITE_REGISTRY: 'registry.db' }))).toThrow(/absolute path/);
+    });
+
+    it('an invalid backend now lists sqlite in the error', () => {
+      expect(() => resolveConnectionProfile(makeEnv({ SPANNERCG_SPANNER_BACKEND: 'postgres' }))).toThrow(/"cloud", "omni" or "sqlite"/);
+    });
+
+    it('cloud and omni env resolution is unchanged', () => {
+      expect(resolveConnectionProfile(makeEnv({ SPANNERCG_SPANNER_INSTANCE: 'i1' }))?.profile).toEqual({ backend: 'cloud', instance: 'i1' });
+      expect(resolveConnectionProfile(makeEnv({ SPANNERCG_SPANNER_BACKEND: 'omni' }))?.profile).toMatchObject({ backend: 'omni', endpoint: DEFAULT_OMNI_ENDPOINT });
+    });
+  });
+
+  describe('config.json', () => {
+    it('writes and reads back a sqlite profile with the registry database', () => {
+      const env = makeEnv();
+      writeConnectionProfile({ backend: 'sqlite', graphPath: graph(), registryPath: registry() }, { registryDatabase: 'reg-s' }, env);
+      expect(readGlobalConfig(env)).toMatchObject({ backend: 'sqlite', graphPath: graph(), registryPath: registry(), registryDatabase: 'reg-s' });
+      expect(resolveConnectionProfile(env)).toEqual({
+        source: 'file',
+        registryDatabase: 'reg-s',
+        profile: { backend: 'sqlite', graphPath: graph(), registryPath: registry() },
+      });
+    });
+
+    it('uses the default paths when the file only says backend: sqlite', () => {
+      const env = makeEnv();
+      writeGlobalConfig({ backend: 'sqlite' }, env);
+      expect(resolveConnectionProfile(env)?.profile).toEqual({ backend: 'sqlite', ...defaultSqlitePaths(env) });
+    });
+
+    it('switching between backends leaves no stale keys', () => {
+      const env = makeEnv();
+      writeGlobalConfig({ backend: 'cloud', project: 'p1', instance: 'i1' }, env);
+      writeConnectionProfile({ backend: 'sqlite', graphPath: graph(), registryPath: registry() }, undefined, env);
+      let raw = JSON.parse(fs.readFileSync(path.join(globalConfigDir(env), 'config.json'), 'utf8'));
+      expect(raw).toEqual({ backend: 'sqlite', graphPath: graph(), registryPath: registry() });
+
+      writeConnectionProfile({ backend: 'cloud', project: 'p2', instance: 'i2' }, undefined, env);
+      raw = JSON.parse(fs.readFileSync(path.join(globalConfigDir(env), 'config.json'), 'utf8'));
+      expect(raw).toEqual({ backend: 'cloud', project: 'p2', instance: 'i2' });
+
+      writeConnectionProfile({ backend: 'sqlite', graphPath: graph(), registryPath: registry() }, undefined, env);
+      writeConnectionProfile({ backend: 'omni', endpoint: '127.0.0.1:15000', project: 'default', instance: 'default' }, undefined, env);
+      raw = JSON.parse(fs.readFileSync(path.join(globalConfigDir(env), 'config.json'), 'utf8'));
+      expect(raw).toEqual({ backend: 'omni', endpoint: '127.0.0.1:15000' });
+    });
+
+    it('leaving sqlite for cloud through writeGlobalConfig leaves a valid cloud config', () => {
+      const env = makeEnv();
+      const rawFile = () => JSON.parse(fs.readFileSync(path.join(globalConfigDir(env), 'config.json'), 'utf8'));
+      const toSqlite = () =>
+        writeConnectionProfile({ backend: 'sqlite', graphPath: graph(), registryPath: registry() }, { registryDatabase: 'reg-s' }, env);
+
+      // Explicit backend, with the stale keys re-sent in `next` (the `...existing` pattern).
+      toSqlite();
+      writeGlobalConfig({ ...readGlobalConfig(env), backend: 'cloud', project: 'p1', instance: 'i1' }, env);
+      expect(rawFile()).toEqual({ backend: 'cloud', project: 'p1', instance: 'i1', registryDatabase: 'reg-s' });
+      expect(resolveConnectionProfile(env)?.profile).toEqual({ backend: 'cloud', project: 'p1', instance: 'i1' });
+
+      // No backend at all (project + instance only), like a plain cloud write.
+      toSqlite();
+      writeGlobalConfig({ project: 'p2', instance: 'i2' }, env);
+      expect(rawFile()).toEqual({ project: 'p2', instance: 'i2', registryDatabase: 'reg-s' });
+      expect(resolveConnectionProfile(env)?.profile).toEqual({ backend: 'cloud', project: 'p2', instance: 'i2' });
+
+      // And to omni.
+      toSqlite();
+      writeGlobalConfig({ ...readGlobalConfig(env), backend: 'omni', endpoint: '127.0.0.1:15000' }, env);
+      expect(rawFile()).toEqual({ backend: 'omni', endpoint: '127.0.0.1:15000', registryDatabase: 'reg-s' });
+      expect(resolveConnectionProfile(env)?.profile).toMatchObject({ backend: 'omni' });
+    });
+
+    it('spannercg connect (runEngineerSetup) over a sqlite config writes a readable cloud config', async () => {
+      const env = makeEnv();
+      writeConnectionProfile({ backend: 'sqlite', graphPath: graph(), registryPath: registry() }, { registryDatabase: 'reg-s' }, env);
+      const prompt: EngineerPrompter = {
+        intro: () => {}, outro: () => {}, info: () => {}, error: () => {},
+        text: async () => { throw new Error('unexpected prompt'); },
+        confirm: async () => { throw new Error('unexpected prompt'); },
+        task: async (_s, work) => work(),
+      };
+      const res = await runEngineerSetup({
+        prompt,
+        nonInteractive: true,
+        project: 'p1',
+        instance: 'i1',
+        readConfig: () => readGlobalConfig(env),
+        writeConfig: (cfg) => writeGlobalConfig(cfg, env),
+        activeAccounts: async () => ['dev@acme.com'],
+        probe: async () => ({ ok: true, repoCount: 0 }),
+      });
+      expect(res.status).toBe('complete');
+      const raw = JSON.parse(fs.readFileSync(path.join(globalConfigDir(env), 'config.json'), 'utf8'));
+      expect(raw).not.toHaveProperty('graphPath');
+      expect(raw).not.toHaveProperty('registryPath');
+      expect(resolveConnectionProfile(env)?.profile).toEqual({ backend: 'cloud', project: 'p1', instance: 'i1' });
+    });
+
+    it('rejects graph and registry on the same file (env, file and toConnectionProfile)', () => {
+      const same = graph();
+      expect(() =>
+        resolveConnectionProfile(makeEnv({ SPANNERCG_SPANNER_BACKEND: 'sqlite', SPANNERCG_SQLITE_GRAPH: same, SPANNERCG_SQLITE_REGISTRY: same }))
+      ).toThrow(/different files/);
+      const env = makeEnv();
+      writeGlobalConfig({ backend: 'sqlite', graphPath: same, registryPath: same }, env);
+      expect(() => resolveConnectionProfile(env)).toThrow(/different files/);
+      expect(() => toConnectionProfile({ backend: 'sqlite', graphPath: same, registryPath: path.join(path.dirname(same), '.', path.basename(same)) })).toThrow(/different files/);
+    });
+
+    it('graphPath/registryPath that are blank or not strings in config.json are errors, not the default', () => {
+      const env = makeEnv();
+      const write = (obj: unknown) => {
+        fs.mkdirSync(globalConfigDir(env), { recursive: true });
+        fs.writeFileSync(path.join(globalConfigDir(env), 'config.json'), JSON.stringify(obj));
+      };
+      for (const bad of ['', '   ', 5, null, ['x'], {}]) {
+        write({ backend: 'sqlite', graphPath: bad });
+        expect(() => resolveConnectionProfile(env)).toThrow(/Invalid "graphPath"/);
+        write({ backend: 'sqlite', registryPath: bad });
+        expect(() => resolveConnectionProfile(env)).toThrow(/Invalid "registryPath"/);
+      }
+    });
+
+    it('fails closed on malformed sqlite config', () => {
+      const env = makeEnv();
+      const write = (obj: unknown) => {
+        fs.mkdirSync(globalConfigDir(env), { recursive: true });
+        fs.writeFileSync(path.join(globalConfigDir(env), 'config.json'), JSON.stringify(obj));
+      };
+      write({ backend: 'sqlite', instance: 'i1' });
+      expect(() => resolveConnectionProfile(env)).toThrow(/cannot be used with backend "sqlite"/);
+      write({ backend: 'sqlite', endpoint: 'localhost:15000' });
+      expect(() => resolveConnectionProfile(env)).toThrow(/cannot be used with backend "sqlite"/);
+      write({ graphPath: graph() });
+      expect(() => resolveConnectionProfile(env)).toThrow(/require "backend": "sqlite"/);
+      write({ backend: 'omni', registryPath: registry() });
+      expect(() => resolveConnectionProfile(env)).toThrow(/require "backend": "sqlite"/);
+      write({ backend: 'sqlite', graphPath: 'relative.db' });
+      expect(() => resolveConnectionProfile(env)).toThrow(/absolute path/);
+      write({ backend: 'mysql' });
+      expect(() => resolveConnectionProfile(env)).toThrow(/"cloud", "omni" or "sqlite"/);
+    });
+  });
+
+  describe('toConnectionProfile / fromConnectionProfile / label / push worker', () => {
+    it('builds a sqlite profile, filling default paths', () => {
+      expect(toConnectionProfile({ backend: 'sqlite', graphPath: graph(), registryPath: registry() })).toEqual({
+        backend: 'sqlite',
+        graphPath: graph(),
+        registryPath: registry(),
+      });
+      expect(toConnectionProfile({ backend: 'sqlite' })).toEqual({ backend: 'sqlite', ...defaultSqlitePaths() });
+    });
+
+    it('rejects Spanner coordinates on sqlite and sqlite paths on cloud/omni', () => {
+      expect(() => toConnectionProfile({ backend: 'sqlite', instance: 'i1' })).toThrow(/does not take/);
+      expect(() => toConnectionProfile({ backend: 'sqlite', endpoint: 'localhost:15000' })).toThrow(/does not take/);
+      expect(() => toConnectionProfile({ backend: 'cloud', instance: 'i1', graphPath: graph() })).toThrow(/require backend: "sqlite"/);
+      expect(() => toConnectionProfile({ backend: 'omni', registryPath: registry() })).toThrow(/require backend: "sqlite"/);
+      expect(() => toConnectionProfile({ backend: 'nope' as never })).toThrow(/"cloud", "omni" or "sqlite"/);
+    });
+
+    it('fromConnectionProfile refuses sqlite (no Spanner coordinates) and keeps cloud/omni', () => {
+      expect(() => fromConnectionProfile({ backend: 'sqlite', graphPath: graph(), registryPath: registry() })).toThrow(/no Spanner coordinates/);
+      expect(fromConnectionProfile({ backend: 'cloud', instance: 'i1', project: 'p1' }, 'db')).toEqual({
+        backend: 'cloud',
+        gcpProjectId: 'p1',
+        instance: 'i1',
+        database: 'db',
+      });
+    });
+
+    it('labels sqlite profiles and never throws', () => {
+      expect(formatSpannerBackendLabel({ backend: 'sqlite', graphPath: graph(), registryPath: registry() })).toBe(`sqlite @ ${graph()}`);
+      expect(formatSpannerBackendLabel({ backend: 'sqlite', graphPath: 'relative.db' })).toBe('sqlite @ relative.db');
+      expect(formatSpannerBackendLabel({ backend: 'cloud', instance: 'i1' })).toBe('instance i1');
+    });
+
+    it('round-trips a sqlite profile through the push worker env', () => {
+      const profile = { backend: 'sqlite' as const, graphPath: graph(), registryPath: registry() };
+      expect(parsePushWorkerProfile(serializePushWorkerProfile(profile))).toEqual(profile);
+      expect(() => parsePushWorkerProfile(JSON.stringify({ backend: 'x' }))).toThrow(/"cloud", "omni" or "sqlite"/);
+    });
   });
 });

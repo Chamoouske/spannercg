@@ -18,6 +18,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { backupWithoutOverwrite, parseJsonText } from '../../utils/json-file';
 import {
   SPANNERCG_INSTRUCTIONS_BLOCK,
   SPANNERCG_SECTION_START,
@@ -56,37 +57,38 @@ export function getCodeGraphPermissions(): string[] {
   return ['mcp__spannercg__*'];
 }
 
-/**
- * Copy `filePath` to a backup that never overwrites an earlier one:
- * `<path>.backup`, then `<path>.backup.1`, `.2`, ... Returns the path
- * written, or null when the copy failed.
- */
-export function backupWithoutOverwrite(filePath: string): string | null {
-  for (let i = 0; i < 1000; i++) {
-    const target = i === 0 ? filePath + '.backup' : `${filePath}.backup.${i}`;
-    if (fs.existsSync(target)) continue;
-    try {
-      fs.copyFileSync(filePath, target, fs.constants.COPYFILE_EXCL);
-      return target;
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-
-/** Parse JSON text, tolerating a leading UTF-8 BOM (Windows editors add one). */
-export function parseJsonText(text: string): Record<string, any> {
-  return JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
-}
+const warnedUnreadable = new Set<string>();
 
 /**
  * Read a JSON file; `{}` when missing, `null` when present but unparseable.
- * A BOM is tolerated. Unparseable files are backed up first (never over an
- * earlier backup). Callers that WRITE the file back must treat `null` as
- * "do not touch": writing `{}` over it would destroy the user's content.
+ * A BOM is tolerated. Makes NO copy and writes nothing: a caller that gets
+ * `null` must leave the file untouched (writing `{}` would destroy the
+ * user's content). Warns once per file per process.
  */
 export function readJsonFileOrNull(filePath: string): Record<string, any> | null {
+  if (!fs.existsSync(filePath)) {
+    return {};
+  }
+  try {
+    return parseJsonText(fs.readFileSync(filePath, 'utf-8'));
+  } catch (err) {
+    if (!warnedUnreadable.has(filePath)) {
+      warnedUnreadable.add(filePath);
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`  Warning: Could not parse ${filePath}: ${msg}`);
+      console.warn(`  The file was left as it was; spannercg permissions and hooks were NOT added or removed there. Fix the file and run again.`);
+    }
+    return null;
+  }
+}
+
+/**
+ * Read a JSON file, returning `{}` when missing or unparseable. For files
+ * that are about to be rewritten from `{}`: the unparseable original is
+ * copied first (never over an earlier copy). Files with user rules
+ * (settings.json) use readJsonFileOrNull and skip the write instead.
+ */
+export function readJsonFile(filePath: string): Record<string, any> {
   if (!fs.existsSync(filePath)) {
     return {};
   }
@@ -96,18 +98,9 @@ export function readJsonFileOrNull(filePath: string): Record<string, any> | null
     const msg = err instanceof Error ? err.message : String(err);
     console.warn(`  Warning: Could not parse ${path.basename(filePath)}: ${msg}`);
     const backup = backupWithoutOverwrite(filePath);
-    if (backup) console.warn(`  A copy was saved to ${backup}`);
-    return null;
+    if (backup) console.warn(`  A copy was saved to ${backup} before overwriting.`);
+    return {};
   }
-}
-
-/**
- * Read a JSON file, returning `{}` when missing or unparseable (after a
- * non-overwriting backup). Only for files whose loss is harmless; files with
- * user rules (settings.json) use readJsonFileOrNull and skip the write.
- */
-export function readJsonFile(filePath: string): Record<string, any> {
-  return readJsonFileOrNull(filePath) ?? {};
 }
 
 /**

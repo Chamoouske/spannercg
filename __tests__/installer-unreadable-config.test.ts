@@ -9,7 +9,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { writePermissionsEntry, writePromptHookEntry } from '../src/installer/targets/claude';
 import { hasPermissions } from '../src/installer/config-writer';
-import { backupWithoutOverwrite } from '../src/installer/targets/shared';
+import { backupWithoutOverwrite } from '../src/utils/json-file';
 import { writeGlobalConfig, readGlobalConfig, globalConfigPath } from '../src/setup/global-config';
 
 const DENY = { permissions: { deny: ['Bash(rm -rf:*)'] } };
@@ -41,14 +41,28 @@ describe('settings.json handling', () => {
     expect(out.permissions.allow).toContain('mcp__spannercg__*');
   });
 
-  it('does not rewrite an unparseable file, and keeps a copy', () => {
+  it('does not rewrite or copy an unparseable file, and says so once', () => {
     const text = '{\n // keep me\n "permissions": {"deny": ["Bash(rm -rf:*)"]}\n}';
     fs.writeFileSync(settingsFile(), text);
-    expect(writePermissionsEntry('local').action).toBe('unchanged');
-    expect(writePromptHookEntry('local').action).toBe('unchanged');
+    const warn = vi.mocked(console.warn);
+    for (let i = 0; i < 3; i++) {
+      expect(writePermissionsEntry('local').action).toBe('unchanged');
+      expect(writePromptHookEntry('local').action).toBe('unchanged');
+    }
     expect(fs.readFileSync(settingsFile(), 'utf-8')).toBe(text);
-    expect(fs.readFileSync(settingsFile() + '.backup', 'utf-8')).toBe(text);
+    expect(fs.readdirSync(path.join(tmp, '.claude'))).toEqual(['settings.json']);
     expect(hasPermissions('local')).toBe(false);
+    const said = warn.mock.calls.map((c) => String(c[0])).join('\n');
+    expect(said).toContain('left as it was');
+    expect(said).toContain('run again');
+    expect(warn.mock.calls.length).toBe(2);
+  });
+
+  it('reuses an identical backup instead of adding another', () => {
+    fs.writeFileSync(settingsFile(), 'same');
+    const first = backupWithoutOverwrite(settingsFile());
+    expect(backupWithoutOverwrite(settingsFile())).toBe(first);
+    expect(fs.existsSync(settingsFile() + '.backup.1')).toBe(false);
   });
 
   it('never overwrites an earlier backup', () => {

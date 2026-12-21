@@ -24,7 +24,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { backupWithoutOverwrite, parseJsonText } from '../installer/targets/shared';
+import { backupWithoutOverwrite, parseJsonText } from '../utils/json-file';
 import type { ProfileBackendKind, SpannerConnectionProfile } from '../db/connection-profile';
 
 export interface GlobalSpannerConfig {

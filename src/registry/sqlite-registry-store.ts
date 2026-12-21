@@ -64,14 +64,20 @@ const FILES_PER_TX = 100;
 const REGISTRY_APPLICATION_ID = 0x53504347;
 
 export class RegistryFileError extends Error {}
+export class RegistryBusyError extends RegistryFileError {}
 
-function checkIsRegistryFile(registryPath: string, db: SqliteDatabase): void {
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** true = already stamped as a registry (nothing to write on open). */
+function checkIsRegistryFile(registryPath: string, db: SqliteDatabase): boolean {
   const appId = Number(db.pragma('application_id', { simple: true }) ?? 0);
-  if (appId === REGISTRY_APPLICATION_ID) return;
+  if (appId === REGISTRY_APPLICATION_ID) return true;
   const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((t) => t.name);
-  if (tables.length === 0) return; // new, empty file
+  if (tables.length === 0) return false; // new, empty file
   // Registries written before the stamp existed: same tables, no id yet.
-  if (appId === 0 && tables.includes('repos') && tables.includes('index_jobs') && tables.includes('registry_files')) return;
+  if (appId === 0 && tables.includes('repos') && tables.includes('index_jobs') && tables.includes('registry_files')) return false;
   throw new RegistryFileError(
     `${registryPath} is a SQLite file that is not a SpannerCG registry (it was left untouched). ` +
     'Point SPANNERCG_SQLITE_REGISTRY at another path, or move that file away.'
@@ -96,20 +102,46 @@ export class SqliteRegistryStore {
   static openOrCreate(registryPath: string): SqliteRegistryStore {
     assertSqlitePathResolvesLocally(registryPath);
     fs.mkdirSync(path.dirname(registryPath), { recursive: true });
+    // Two processes creating the same registry at once deadlock-avoid: SQLite
+    // answers BUSY at once (no busy_timeout wait) when both hold a read lock and
+    // want to write. Retry the whole open with a jittered pause.
+    const deadline = Date.now() + 15_000;
+    for (;;) {
+      try {
+        return SqliteRegistryStore.openOnce(registryPath);
+      } catch (err) {
+        if (!(err instanceof RegistryBusyError) || Date.now() > deadline) throw err;
+        sleepSync(40 + Math.floor(Math.random() * 160));
+      }
+    }
+  }
+
+  private static openOnce(registryPath: string): SqliteRegistryStore {
     const { db } = createDatabase(registryPath);
     try {
       db.pragma('busy_timeout = 5000'); // first: see src/db/index.ts
       // Validate BEFORE any write (WAL switches the file's header): a SQLite
       // file that belongs to another program must stay untouched.
-      checkIsRegistryFile(registryPath, db);
-      db.pragma('journal_mode = WAL');
+      const stamped = checkIsRegistryFile(registryPath, db);
       db.pragma('synchronous = NORMAL');
       db.pragma('foreign_keys = ON');
-      db.exec(getSqliteRegistrySchemaSql());
-      db.pragma(`application_id = ${REGISTRY_APPLICATION_ID}`);
+      // A registry that already carries the stamp is set up (WAL, schema): opening
+      // it takes NO write lock, so read-only commands (`repos`, `status`) work
+      // while another process is writing.
+      if (!stamped) {
+        db.pragma('journal_mode = WAL');
+        db.exec(getSqliteRegistrySchemaSql());
+        db.pragma(`application_id = ${REGISTRY_APPLICATION_ID}`);
+      }
     } catch (err) {
       try { db.close(); } catch { /* ignore */ }
       if (err instanceof RegistryFileError) throw err;
+      const detail = err instanceof Error ? err.message : String(err);
+      if (/database is locked|SQLITE_BUSY|busy/i.test(detail)) {
+        throw new RegistryBusyError(
+          `The registry file ${registryPath} is busy: another SpannerCG process is writing to it. Wait a moment and run the command again (the file is fine; do not delete it).`
+        );
+      }
       throw new RegistryFileError(
         `The registry file ${registryPath} cannot be read as a SpannerCG registry (${err instanceof Error ? err.message : String(err)}). ` +
         'If it is damaged, delete it and run `spannercg index` in each project to rebuild it.'
@@ -176,7 +208,16 @@ export class SqliteRegistryStore {
     repoId: string,
     info: { graphDatabase: string; gitRemote?: string; defaultBranch?: string; rootPath?: string; languages?: string[] }
   ): Promise<boolean> {
-    return this.tx(() => {
+    return this.tx(() => this.createRepoIfMissingSync(repoId, info));
+  }
+
+  /** Same, for use INSIDE a `tx` (so a choice made in the transaction and the
+   *  row that records it cannot be separated by another process). */
+  createRepoIfMissingSync(
+    repoId: string,
+    info: { graphDatabase: string; gitRemote?: string; defaultBranch?: string; rootPath?: string; languages?: string[] }
+  ): boolean {
+    {
       if (this.db.prepare('SELECT 1 AS x FROM repos WHERE repo_id = ?').get(repoId)) return false;
       this.db.prepare(
         `INSERT INTO repos (repo_id, git_remote, default_branch, graph_database, root_path, languages, writer_epoch, updated_at)
@@ -184,7 +225,7 @@ export class SqliteRegistryStore {
       ).run(repoId, info.gitRemote ?? null, info.defaultBranch ?? null, info.graphDatabase, info.rootPath ?? null,
         info.languages ? JSON.stringify(info.languages) : null, nowIso());
       return true;
-    });
+    }
   }
 
   private toRepoRow(r: any): SqliteRegistryRepoRow {
@@ -213,14 +254,22 @@ export class SqliteRegistryStore {
   }
 
   async getRepo(repoId: string): Promise<SqliteRegistryRepoRow | null> {
+    return this.getRepoSync(repoId);
+  }
+
+  getRepoSync(repoId: string): SqliteRegistryRepoRow | null {
     const r = this.db.prepare('SELECT * FROM repos WHERE repo_id = ?').get(repoId);
     return r ? this.toRepoRow(r) : null;
   }
 
   /** The repo registered from this project folder, if any. */
   async findRepoByRoot(rootPath: string): Promise<SqliteRegistryRepoRow | null> {
+    return this.findRepoByRootSync(rootPath);
+  }
+
+  findRepoByRootSync(rootPath: string): SqliteRegistryRepoRow | null {
     const key = normalizeRoot(rootPath);
-    for (const r of await this.listRepos()) {
+    for (const r of this.db.prepare('SELECT * FROM repos').all().map((x) => this.toRepoRow(x))) {
       if (r.root_path && normalizeRoot(r.root_path) === key) return r;
     }
     return null;

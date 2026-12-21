@@ -2622,6 +2622,7 @@ program
         const repos = rows.map((r) => ({
           repoId: r.repo_id, graphDatabase: r.graph_database, rootPath: r.root_path,
           headSha: r.head_sha, languages: r.languages, updatedAt: r.updated_at,
+          folderExists: r.root_path ? fs.existsSync(r.root_path) : null,
         }));
         if (options.json) {
           console.log(JSON.stringify(repos, null, 2));
@@ -2635,7 +2636,7 @@ program
         for (const r of repos) {
           const langs = r.languages && r.languages.length ? ` · ${r.languages.slice(0, 3).join(', ')}` : '';
           const sha = r.headSha ? ` · ${r.headSha.slice(0, 8)}` : '';
-          console.log(`  ${r.repoId}${sha}${langs}${r.rootPath ? ` · ${r.rootPath}` : ''}`);
+          console.log(`  ${r.repoId}${sha}${langs}${r.rootPath ? ` · ${r.rootPath}` : ''}${r.folderExists === false ? ' · (folder no longer exists: moved or deleted — `spannercg drop-repo` removes the entry)' : ''}`);
         }
         return;
       }

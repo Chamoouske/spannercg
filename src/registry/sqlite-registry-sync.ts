@@ -65,9 +65,19 @@ export async function deriveSqliteRepoId(
   projectRoot: string,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<string> {
+  return deriveSqliteRepoIdSync(store, projectRoot, env);
+}
+
+/** Synchronous core: run it INSIDE `store.tx` together with the row creation,
+ *  so two first-time indexes of same-named folders cannot pick the same id. */
+export function deriveSqliteRepoIdSync(
+  store: SqliteRegistryStore,
+  projectRoot: string,
+  env: NodeJS.ProcessEnv = process.env
+): string {
   const pinned = env.SPANNERCG_REGISTRY_REPO_ID?.trim();
   if (pinned) return validateRepoId(pinned, 'SPANNERCG_REGISTRY_REPO_ID');
-  const known = await store.findRepoByRoot(projectRoot);
+  const known = store.findRepoByRootSync(projectRoot);
   if (known) return known.repo_id;
 
   const committed = readCommittedRepoId(projectRoot);
@@ -80,7 +90,7 @@ export async function deriveSqliteRepoId(
       candidate = path.basename(path.resolve(projectRoot)).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
     }
   }
-  const owner = await store.getRepo(candidate);
+  const owner = store.getRepoSync(candidate);
   if (owner && owner.root_path && rootKey(owner.root_path) !== rootKey(projectRoot) && fs.existsSync(owner.root_path)) {
     return `${candidate}-${shortPathHash(projectRoot)}`;
   }
@@ -107,7 +117,6 @@ export async function recordProjectInSqliteRegistry(opts: {
   const { registryPath, projectRoot, graphDatabase, raw, queries, languages, kind } = opts;
   const store = SqliteRegistryStore.openOrCreate(registryPath);
   try {
-    const repoId = await deriveSqliteRepoId(store, projectRoot);
     const sha = gitHead(projectRoot);
     const info = {
       graphDatabase,
@@ -115,16 +124,36 @@ export async function recordProjectInSqliteRegistry(opts: {
       languages,
       gitRemote: gitOriginSlug(projectRoot) ?? undefined,
     };
-    // Before the claim only a MISSING row is created; an existing repo is not
-    // touched until this job holds the writer slot (a refused job changes nothing).
-    await store.createRepoIfMissing(repoId, info);
+    const pinned = Boolean(process.env.SPANNERCG_REGISTRY_REPO_ID?.trim());
     const ledger = new SqliteJobLedger(store);
-    const jobId = newJobId();
-    const claim = await ledger.claim({ repoId, jobId, kind, targetSha: sha, artifactCarried: false });
-    if (!claim.claimed) {
-      throw new Error(`another indexing run is active on "${repoId}" (${claim.reason}) — wait for it to finish`);
+    let repoId = '';
+    let handle!: import('./job-ledger').JobHandle;
+    for (let attempt = 0; ; attempt++) {
+      // Choosing the id and creating its row are ONE transaction (two same-named
+      // folders indexed at once cannot pick the same id). Before the claim only a
+      // MISSING row is created; an existing repo is untouched until this job
+      // holds the writer slot (a refused job changes nothing).
+      repoId = store.tx(() => {
+        const id = deriveSqliteRepoIdSync(store, projectRoot);
+        store.createRepoIfMissingSync(id, info);
+        return id;
+      });
+      const claim = await ledger.claim({ repoId, jobId: newJobId(), kind, targetSha: sha, artifactCarried: false });
+      if (!claim.claimed) {
+        throw new Error(`another indexing run is active on "${repoId}" (${claim.reason}) — wait for it to finish`);
+      }
+      handle = claim.handle;
+      // Claimed: if the row now belongs to ANOTHER folder that still exists (two
+      // folders fighting for the id of a moved project), give the slot back and
+      // derive again: the other folder keeps the id, this one gets its own.
+      const row = store.getRepoSync(repoId);
+      const other = row?.root_path && rootKey(row.root_path) !== rootKey(projectRoot) && fs.existsSync(row.root_path);
+      if (!pinned && other && attempt < 3) {
+        await ledger.fail(handle, { stage: 'IDENTITY', message: `repo id "${repoId}" belongs to ${row!.root_path}` });
+        continue;
+      }
+      break;
     }
-    const handle = claim.handle;
     await store.ensureRepo(repoId, info); // claimed: folder, graph, languages may move now
     const beat = new HeartbeatRunner(ledger, handle);
     beat.start();

@@ -262,6 +262,39 @@ M._load = function (req, ...rest) {
     expect(regRows('SELECT COUNT(*) AS n FROM registry_files')[0]!.n).toBe(2);
   }, 180000);
 
+  it('two same-named folders indexed AT THE SAME TIME, first time: two repos, receipts of both', async () => {
+    for (let round = 0; round < 3; round++) {
+      const x = path.join(root, `r${round}`, 'x', 'app');
+      const y = path.join(root, `r${round}`, 'y', 'app');
+      write(x, 'src/a.ts', 'export const a = 1;\n');
+      write(y, 'src/b.ts', 'export const b = 2;\n');
+      fs.rmSync(registry, { force: true });
+      fs.rmSync(registry + '-wal', { force: true });
+      fs.rmSync(registry + '-shm', { force: true });
+      const run = (p: string) => new Promise<number | null>((resolve) => {
+        const c = spawn(process.execPath, [BIN, 'index', p, '--quiet'], { cwd: root, env });
+        children.push(c);
+        c.on('close', (code) => resolve(code));
+      });
+      const codes = await Promise.all([run(x), run(y)]);
+      expect(codes, `round ${round}`).toEqual([0, 0]);
+      const repos = reposJson();
+      expect(repos.length, `round ${round}: ${JSON.stringify(repos.map((r) => r.repoId))}`).toBe(2);
+      expect(regRows('SELECT COUNT(*) AS n FROM registry_files')[0]!.n).toBe(2);
+      expect(regRows("SELECT COUNT(*) AS n FROM index_jobs WHERE state = 'DONE'")[0]!.n).toBe(2);
+    }
+  }, 240000);
+
+  it('repos marks an entry whose folder no longer exists', () => {
+    const gone = path.join(root, 'gone-proj');
+    write(gone, 'src/a.ts', 'export const a = 1;\n');
+    expect(index(gone).status).toBe(0);
+    fs.rmSync(gone, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    const r = cli(['repos']);
+    expect(r.stdout).toContain('folder no longer exists');
+    expect(reposJson()[0]).toMatchObject({ repoId: 'gone-proj', folderExists: false });
+  }, 120000);
+
   it('a damaged registry file is reported with its path and the way out, not as an unhandled error', () => {
     expect(index(projA).status).toBe(0);
     fs.writeFileSync(registry, 'not a database '.repeat(500));

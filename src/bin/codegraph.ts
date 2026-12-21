@@ -1327,7 +1327,14 @@ async function indexPreflight(
       info('Repo not bound — building local knowledge only (re-run `spannercg index` in a terminal to bind it, or set SPANNERCG_REGISTRY_REPO_ID).');
     }
   } else {
-    info('No remote backend configured — building local knowledge only (run `spannercg setup` to create one).');
+    const { resolveConnectionProfile } = await import('../db/connection-profile');
+    let sqliteProfile = false;
+    try { sqliteProfile = resolveConnectionProfile()?.profile.backend === 'sqlite'; } catch { /* reported elsewhere */ }
+    if (sqliteProfile) {
+      info('Backend: sqlite — the graph stays in this project\'s .spannercg/spannercg.db; nothing is pushed.');
+    } else {
+      info('No remote backend configured — building local knowledge only (run `spannercg setup` to create one).');
+    }
   }
   const regCfg = resolveRegistryTarget(projectPath);
 

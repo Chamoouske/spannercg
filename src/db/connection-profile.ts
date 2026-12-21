@@ -36,9 +36,12 @@ export type SpannerConnectionProfile =
       readonly instance: 'default';
     }
   | {
-      /** Local SQLite files; nothing from Google Cloud. Paths are absolute. */
+      /**
+       * Local SQLite; nothing from Google Cloud. The graph stays per project in
+       * `.spannercg/spannercg.db`; only the shared registry file is configured
+       * here (absolute path).
+       */
       readonly backend: 'sqlite';
-      readonly graphPath: string;
       readonly registryPath: string;
     };
 
@@ -58,18 +61,11 @@ export class SpannerConfigError extends Error {
   }
 }
 
-export const DEFAULT_SQLITE_GRAPH_FILE = 'graph.db';
 export const DEFAULT_SQLITE_REGISTRY_FILE = 'registry.db';
 
-/** Default SQLite file locations: next to `config.json` (see `globalConfigPath`). */
-export function defaultSqlitePaths(
-  env: NodeJS.ProcessEnv = process.env
-): { graphPath: string; registryPath: string } {
-  const dir = globalConfigDir(env);
-  return {
-    graphPath: path.join(dir, DEFAULT_SQLITE_GRAPH_FILE),
-    registryPath: path.join(dir, DEFAULT_SQLITE_REGISTRY_FILE),
-  };
+/** Default SQLite registry location: next to `config.json` (see `globalConfigPath`). */
+export function defaultSqlitePaths(env: NodeJS.ProcessEnv = process.env): { registryPath: string } {
+  return { registryPath: path.join(globalConfigDir(env), DEFAULT_SQLITE_REGISTRY_FILE) };
 }
 
 /** Validate a SQLite file path: non-empty, absolute (a relative one would depend on the cwd). */
@@ -94,16 +90,6 @@ function validateSqlitePath(label: string, value: string, where: string): string
     throw new SpannerConfigError(`Invalid SQLite ${label} "${v}" in ${where}: reserved device name.`);
   }
   return path.normalize(v);
-}
-
-/** Graph and registry must be different files (compared normalized; case-insensitive on Windows). */
-function assertDistinctSqlitePaths(graphPath: string, registryPath: string, where: string): void {
-  const norm = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p);
-  if (norm(path.resolve(graphPath)) === norm(path.resolve(registryPath))) {
-    throw new SpannerConfigError(
-      `Invalid SQLite config in ${where}: graph and registry must be different files (both are "${graphPath}").`
-    );
-  }
 }
 
 const BACKEND_LIST = '"cloud", "omni" or "sqlite"';
@@ -298,11 +284,10 @@ export function resolveConnectionProfile(
   const envProject = env.SPANNERCG_SPANNER_PROJECT?.trim() || undefined;
   const envInstance = env.SPANNERCG_SPANNER_INSTANCE?.trim() || undefined;
   const envRegistryDb = env.SPANNERCG_REGISTRY_DATABASE?.trim() || undefined;
-  const envGraphPath = env.SPANNERCG_SQLITE_GRAPH?.trim() || undefined;
   const envRegistryPath = env.SPANNERCG_SQLITE_REGISTRY?.trim() || undefined;
 
   const hasLayer1Env = Boolean(
-    envBackend || envEndpoint || envProject || envInstance || envGraphPath || envRegistryPath
+    envBackend || envEndpoint || envProject || envInstance || envRegistryPath
   );
 
   if (hasLayer1Env) {
@@ -319,23 +304,18 @@ export function resolveConnectionProfile(
           'SPANNERCG_SPANNER_PROJECT / _INSTANCE / _ENDPOINT cannot be used with SPANNERCG_SPANNER_BACKEND=sqlite.'
         );
       }
-      const def = defaultSqlitePaths(env);
-      const graphPath = envGraphPath
-        ? validateSqlitePath('graph path', envGraphPath, 'SPANNERCG_SQLITE_GRAPH')
-        : def.graphPath;
       const registryPath = envRegistryPath
         ? validateSqlitePath('registry path', envRegistryPath, 'SPANNERCG_SQLITE_REGISTRY')
-        : def.registryPath;
-      assertDistinctSqlitePaths(graphPath, registryPath, 'SPANNERCG_SQLITE_GRAPH / SPANNERCG_SQLITE_REGISTRY');
+        : defaultSqlitePaths(env).registryPath;
       return {
-        profile: { backend: 'sqlite', graphPath, registryPath },
+        profile: { backend: 'sqlite', registryPath },
         source: 'env',
         ...(envRegistryDb ? { registryDatabase: envRegistryDb } : {}),
       };
     }
-    if (envGraphPath || envRegistryPath) {
+    if (envRegistryPath) {
       throw new SpannerConfigError(
-        'SPANNERCG_SQLITE_GRAPH / SPANNERCG_SQLITE_REGISTRY require SPANNERCG_SPANNER_BACKEND=sqlite.'
+        'SPANNERCG_SQLITE_REGISTRY requires SPANNERCG_SPANNER_BACKEND=sqlite.'
       );
     }
 
@@ -416,17 +396,14 @@ export function resolveConnectionProfile(
   const rawProject = typeof rawObj.project === 'string' ? rawObj.project.trim() : undefined;
   const rawInstance = typeof rawObj.instance === 'string' ? rawObj.instance.trim() : undefined;
   const fileRegistryDb = typeof rawObj.registryDatabase === 'string' ? rawObj.registryDatabase.trim() : undefined;
-  for (const key of ['graphPath', 'registryPath'] as const) {
-    if (key in rawObj && (typeof rawObj[key] !== 'string' || !(rawObj[key] as string).trim())) {
-      throw new SpannerConfigError(
-        `Invalid "${key}" in ${cfgPath}: expected a non-empty path string. Run \`spannercg setup --reconfigure\`.`
-      );
-    }
+  if ('registryPath' in rawObj && (typeof rawObj.registryPath !== 'string' || !rawObj.registryPath.trim())) {
+    throw new SpannerConfigError(
+      `Invalid "registryPath" in ${cfgPath}: expected a non-empty path string. Run \`spannercg setup --reconfigure\`.`
+    );
   }
-  const rawGraphPath = typeof rawObj.graphPath === 'string' ? rawObj.graphPath.trim() : undefined;
   const rawRegistryPath = typeof rawObj.registryPath === 'string' ? rawObj.registryPath.trim() : undefined;
 
-  if (!rawBackend && !rawEndpoint && !rawProject && !rawInstance && !rawGraphPath && !rawRegistryPath) {
+  if (!rawBackend && !rawEndpoint && !rawProject && !rawInstance && !rawRegistryPath) {
     return null;
   }
 
@@ -443,22 +420,20 @@ export function resolveConnectionProfile(
         `Malformed SQLite config in ${cfgPath}: "project", "instance" and "endpoint" cannot be used with backend "sqlite". Run \`spannercg setup --reconfigure\`.`
       );
     }
-    const def = defaultSqlitePaths(env);
     const registryDatabase = envRegistryDb || fileRegistryDb || undefined;
-    const graphPath = rawGraphPath ? validateSqlitePath('graph path', rawGraphPath, cfgPath) : def.graphPath;
+    // A leftover "graphPath" from earlier versions is ignored: the graph is per project.
     const registryPath = rawRegistryPath
       ? validateSqlitePath('registry path', rawRegistryPath, cfgPath)
-      : def.registryPath;
-    assertDistinctSqlitePaths(graphPath, registryPath, cfgPath);
+      : defaultSqlitePaths(env).registryPath;
     return {
-      profile: { backend: 'sqlite', graphPath, registryPath },
+      profile: { backend: 'sqlite', registryPath },
       source: 'file',
       ...(registryDatabase ? { registryDatabase } : {}),
     };
   }
-  if (rawGraphPath || rawRegistryPath) {
+  if (rawRegistryPath) {
     throw new SpannerConfigError(
-      `Malformed Spanner config in ${cfgPath}: "graphPath"/"registryPath" require "backend": "sqlite". Run \`spannercg setup --reconfigure\`.`
+      `Malformed Spanner config in ${cfgPath}: "registryPath" requires "backend": "sqlite". Run \`spannercg setup --reconfigure\`.`
     );
   }
   if (backend === 'omni') {
@@ -514,13 +489,12 @@ export interface SpannerCoordsLike {
   project?: string | null;
   instance?: string | null;
   endpoint?: string | null;
-  graphPath?: string | null;
   registryPath?: string | null;
 }
 
 /**
  * Normalize a config/options object into a validated `SpannerConnectionProfile`.
- * `backend` defaults to `'cloud'` when omitted (`'sqlite'` fills missing paths with the defaults); `'omni'` is never inferred from
+ * `backend` defaults to `'cloud'` when omitted (`'sqlite'` fills a missing registry path with the default); `'omni'` is never inferred from
  * `endpoint` alone (an `endpoint` without `backend: 'omni'` throws `SpannerConfigError`).
  */
 export function toConnectionProfile(
@@ -536,16 +510,13 @@ export function toConnectionProfile(cfg: SpannerCoordsLike): SpannerConnectionPr
     if (cfg.endpoint || cfg.instance || cfg.project || cfg.gcpProjectId) {
       throw new SpannerConfigError('SQLite backend does not take "project", "instance" or "endpoint".');
     }
-    const def = defaultSqlitePaths();
-    const graphPath = cfg.graphPath ? validateSqlitePath('graph path', cfg.graphPath, 'profile') : def.graphPath;
     const registryPath = cfg.registryPath
       ? validateSqlitePath('registry path', cfg.registryPath, 'profile')
-      : def.registryPath;
-    assertDistinctSqlitePaths(graphPath, registryPath, 'profile');
-    return { backend: 'sqlite', graphPath, registryPath };
+      : defaultSqlitePaths().registryPath;
+    return { backend: 'sqlite', registryPath };
   }
-  if (cfg.graphPath || cfg.registryPath) {
-    throw new SpannerConfigError('"graphPath"/"registryPath" require backend: "sqlite".');
+  if (cfg.registryPath) {
+    throw new SpannerConfigError('"registryPath" requires backend: "sqlite".');
   }
   if (backend === 'cloud' && cfg.endpoint) {
     throw new SpannerConfigError('Spanner "endpoint" requires backend: "omni".');
@@ -597,7 +568,7 @@ export function fromConnectionProfile(
 } {
   if (profile.backend === 'sqlite') {
     throw new SpannerConfigError(
-      'A "sqlite" profile has no Spanner coordinates (project/instance/endpoint); use its graphPath/registryPath.'
+      'A "sqlite" profile has no Spanner coordinates (project/instance/endpoint); use its registryPath.'
     );
   }
   if (profile.backend === 'omni') {
@@ -640,7 +611,7 @@ export function formatSpannerBackendLabel(
   try {
     const profile = toConnectionProfile(cfgOrProfile);
     if (profile.backend === 'sqlite') {
-      return `sqlite @ ${profile.graphPath}`;
+      return `sqlite @ ${profile.registryPath}`;
     }
     if (profile.backend === 'omni') {
       return `omni @ ${profile.endpoint}`;
@@ -649,7 +620,7 @@ export function formatSpannerBackendLabel(
   } catch {
     const raw = cfgOrProfile as SpannerCoordsLike;
     if (raw.backend === 'sqlite') {
-      return `sqlite @ ${raw.graphPath || 'default path'}`;
+      return `sqlite @ ${raw.registryPath || 'default path'}`;
     }
     if (raw.backend === 'omni' || raw.endpoint) {
       return `omni @ ${raw.endpoint || DEFAULT_OMNI_ENDPOINT}`;
@@ -696,54 +667,6 @@ export function parsePushWorkerProfile(raw: string | undefined): SpannerConnecti
     project: typeof obj.project === 'string' ? obj.project : undefined,
     instance: typeof obj.instance === 'string' ? obj.instance : undefined,
     endpoint: typeof obj.endpoint === 'string' ? obj.endpoint : undefined,
-    graphPath: typeof obj.graphPath === 'string' ? obj.graphPath : undefined,
     registryPath: typeof obj.registryPath === 'string' ? obj.registryPath : undefined,
   });
-}
-
-let sqliteGraphCache: { key: string; value: string | null } | null = null;
-
-/**
- * The SQLite graph file when the effective connection profile is `sqlite`,
- * else null (no config, or a cloud/omni profile). Cheap enough to call on hot
- * paths: it only looks at the environment and the config file's mtime/size,
- * and validates (throwing `SpannerConfigError`) only when sqlite is the
- * selected backend — a broken cloud/omni config is never this function's error.
- */
-export function resolveSqliteGraphPath(env: NodeJS.ProcessEnv = process.env): string | null {
-  const layer1 = [
-    env.SPANNERCG_SPANNER_BACKEND, env.SPANNERCG_SPANNER_ENDPOINT, env.SPANNERCG_SPANNER_PROJECT,
-    env.SPANNERCG_SPANNER_INSTANCE, env.SPANNERCG_SQLITE_GRAPH, env.SPANNERCG_SQLITE_REGISTRY,
-  ].map((v) => v?.trim() ?? '');
-  const cfgPath = globalConfigPath(env);
-  let fileStamp = '';
-  let selected: boolean;
-  if (layer1.some(Boolean)) {
-    selected = layer1[0] === 'sqlite';
-  } else {
-    try {
-      const st = fs.statSync(cfgPath);
-      fileStamp = `${st.mtimeMs}:${st.size}`;
-    } catch {
-      return null;
-    }
-    selected = false;
-  }
-  const key = [cfgPath, fileStamp, ...layer1, env.SPANNERCG_REGISTRY_DATABASE ?? ''].join('\0');
-  if (sqliteGraphCache?.key === key) return sqliteGraphCache.value;
-  if (!layer1.some(Boolean)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { backend?: unknown };
-      selected = typeof parsed?.backend === 'string' && parsed.backend.trim() === 'sqlite';
-    } catch {
-      selected = false;
-    }
-  }
-  let value: string | null = null;
-  if (selected) {
-    const profile = resolveConnectionProfile(env)?.profile;
-    value = profile?.backend === 'sqlite' ? profile.graphPath : null;
-  }
-  sqliteGraphCache = { key, value };
-  return value;
 }

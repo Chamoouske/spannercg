@@ -13,7 +13,6 @@
  * knowledge graph from any codebase.
  */
 
-import * as fs from 'fs';
 import * as path from 'path';
 import {
   Node,
@@ -34,7 +33,6 @@ import {
   FindRelevantContextOptions,
 } from './types';
 import { DatabaseConnection, getDatabasePath, removeDatabaseFiles } from './db';
-import { resolveSqliteGraphPath } from './db/connection-profile';
 import { WalCheckpointValve, resolveWalValveMb } from './db/wal-valve';
 import { QueryBuilder } from './db/queries';
 import { GraphStore } from './db/driver';
@@ -72,7 +70,7 @@ import { ContextBuilder, createContextBuilder } from './context';
 import { Mutex, FileLock } from './utils';
 import { FileWatcher, WatchOptions, PendingFile, LockUnavailableError } from './sync';
 import { EXTRACTION_VERSION } from './extraction/extraction-version';
-import { getCodeGraphDir, SQLITE_OWNER_MARKER } from './directory';
+import { getCodeGraphDir } from './directory';
 import { deriveProjectNameTokens } from './search/query-utils';
 import { CodeGraphPackageVersion } from './mcp/version';
 import { segmentLookupVariants, splitIdentifierSegments } from './search/identifier-segments';
@@ -210,44 +208,6 @@ export class CodeGraph {
 
   // File watcher for auto-sync on file changes
   private watcher: FileWatcher | null = null;
-
-  /**
-   * With a `sqlite` profile the graph file is one per machine, not per
-   * project, and the schema has no project column: two repos in one file would
-   * overwrite each other's nodes. The file remembers its project and refuses
-   * another. `claim` writes the owner when the file has none yet.
-   */
-  /**
-   * Create the graph database, or reuse an existing sqlite-profile graph file
-   * (the file outlives the project's .spannercg dir, so "new project" can meet
-   * an existing file; the owner guard then decides whether it may be used).
-   */
-  private static initOrOpenGraph(dbPath: string): DatabaseConnection {
-    if (resolveSqliteGraphPath() && fs.existsSync(dbPath)) return DatabaseConnection.open(dbPath);
-    return DatabaseConnection.initialize(dbPath);
-  }
-
-  private static guardSqliteOwner(db: DatabaseConnection, queries: QueryBuilder, root: string, claim: boolean): void {
-    const graphPath = resolveSqliteGraphPath();
-    if (!graphPath) return;
-    const key = 'sqlite_graph_root';
-    const mine = process.platform === 'win32' ? path.resolve(root).toLowerCase() : path.resolve(root);
-    const owner = queries.getMetadata(key);
-    if (owner === null || owner === mine) {
-      if (claim) {
-        if (owner === null) queries.setMetadata(key, mine);
-        const marker = path.join(getCodeGraphDir(root), SQLITE_OWNER_MARKER);
-        fs.mkdirSync(path.dirname(marker), { recursive: true });
-        fs.writeFileSync(marker, graphPath + '\n');
-      }
-      return;
-    }
-    db.close();
-    throw new Error(
-      `The SQLite graph ${graphPath} already belongs to another project (${owner}). ` +
-        `Point this project at its own file with SPANNERCG_SQLITE_GRAPH (or "graphPath" in config.json).`
-    );
-  }
 
   private constructor(
     db: DatabaseConnection,
@@ -390,9 +350,8 @@ export class CodeGraph {
 
     // Initialize database
     const dbPath = getDatabasePath(resolvedRoot);
-    const db = CodeGraph.initOrOpenGraph(dbPath);
+    const db = DatabaseConnection.initialize(dbPath);
     const queries = new QueryBuilder(db.getDb());
-    CodeGraph.guardSqliteOwner(db, queries, resolvedRoot, true);
 
     const instance = new CodeGraph(db, queries, resolvedRoot);
 
@@ -420,9 +379,8 @@ export class CodeGraph {
 
     // Initialize database
     const dbPath = getDatabasePath(resolvedRoot);
-    const db = CodeGraph.initOrOpenGraph(dbPath);
+    const db = DatabaseConnection.initialize(dbPath);
     const queries = new QueryBuilder(db.getDb());
-    CodeGraph.guardSqliteOwner(db, queries, resolvedRoot, true);
 
     return new CodeGraph(db, queries, resolvedRoot);
   }
@@ -453,7 +411,6 @@ export class CodeGraph {
     const dbPath = getDatabasePath(resolvedRoot);
     const db = DatabaseConnection.open(dbPath);
     const queries = new QueryBuilder(db.getDb());
-    CodeGraph.guardSqliteOwner(db, queries, resolvedRoot, true);
 
     const instance = new CodeGraph(db, queries, resolvedRoot);
 
@@ -492,12 +449,6 @@ export class CodeGraph {
     }
 
     const dbPath = getDatabasePath(resolvedRoot);
-    // Never discard a shared sqlite graph that belongs to another project.
-    if (resolveSqliteGraphPath() && fs.existsSync(dbPath)) {
-      const existing = DatabaseConnection.open(dbPath);
-      CodeGraph.guardSqliteOwner(existing, new QueryBuilder(existing.getDb()), resolvedRoot, false);
-      existing.close();
-    }
     try {
       removeDatabaseFiles(dbPath);
     } catch (err) {
@@ -513,9 +464,8 @@ export class CodeGraph {
     }
 
     // Re-create an empty, freshly-schema'd database at the same path.
-    const db = CodeGraph.initOrOpenGraph(dbPath);
+    const db = DatabaseConnection.initialize(dbPath);
     const queries = new QueryBuilder(db.getDb());
-    CodeGraph.guardSqliteOwner(db, queries, resolvedRoot, true);
 
     return new CodeGraph(db, queries, resolvedRoot);
   }
@@ -557,7 +507,6 @@ export class CodeGraph {
     const dbPath = getDatabasePath(resolvedRoot);
     const db = DatabaseConnection.open(dbPath);
     const queries = new QueryBuilder(db.getDb());
-    CodeGraph.guardSqliteOwner(db, queries, resolvedRoot, false);
 
     return new CodeGraph(db, queries, resolvedRoot);
   }

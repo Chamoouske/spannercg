@@ -8,8 +8,8 @@
 
 /**
  * End to end: with the `sqlite` connection profile the CLI and the MCP server
- * index into, and serve from, one persistent SQLite file — no Spanner SDK, no
- * credentials, no network, no search shim.
+ * index into, and serve from, the project's own `.spannercg/spannercg.db` —
+ * no Spanner SDK, no credentials, no network, no search shim.
  *
  * Every child process runs with a throwaway HOME/APPDATA and a preload that
  * makes any `require` of the Spanner SDK (or google-gax) throw, so a stray
@@ -26,11 +26,10 @@ const { DatabaseSync } = createRequire(__filename)('node:sqlite');
 
 const BIN = path.resolve(__dirname, '../dist/bin/codegraph.js');
 
-describe('sqlite profile: index and serve from the SQLite file', () => {
+describe('sqlite profile: index and serve from the project SQLite file', () => {
   let root: string;
   let projA: string;
   let projB: string;
-  let graph: string;
   let env: NodeJS.ProcessEnv;
 
   const write = (dir: string, rel: string, text: string) => {
@@ -42,7 +41,6 @@ describe('sqlite profile: index and serve from the SQLite file', () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-sqlite-e2e-'));
     projA = path.join(root, 'proj-a');
     projB = path.join(root, 'proj-b');
-    graph = path.join(root, 'graphs', 'graph.db');
     write(projA, 'src/auth.ts', 'export function parseToken(s: string): string { return s.trim(); }\nexport class AuthService { login(u: string) { return parseToken(u); } }\n');
     write(projA, 'src/run.ts', "import { AuthService } from './auth';\nexport function run() { return new AuthService().login(' x '); }\n");
     write(projB, 'src/other.ts', 'export function other() { return 1; }\n');
@@ -66,7 +64,6 @@ M._load = function (req, ...rest) {
       XDG_CONFIG_HOME: path.join(home, '.config'),
       NODE_OPTIONS: `--require ${guard}`,
       SPANNERCG_SPANNER_BACKEND: 'sqlite',
-      SPANNERCG_SQLITE_GRAPH: graph,
       SPANNERCG_SQLITE_REGISTRY: path.join(root, 'graphs', 'registry.db'),
     };
     for (const k of Object.keys(env)) {
@@ -74,7 +71,21 @@ M._load = function (req, ...rest) {
     }
   });
 
+  // CLI commands and the MCP launcher leave detached `serve --mcp --path <proj>`
+  // workers behind; stop the ones started for this temp dir (found by command
+  // line) or Windows keeps the graph files locked.
+  const stopWorkers = () => {
+    if (process.platform === 'win32') {
+      spawnSync('powershell', ['-NoProfile', '-Command',
+        "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { $_.CommandLine -like ('*' + $env:CG_E2E_ROOT + '*') } | ForEach-Object { taskkill /PID $_.ProcessId /T /F | Out-Null }"],
+        { env: { ...process.env, CG_E2E_ROOT: root } });
+    } else {
+      spawnSync('pkill', ['-f', root]);
+    }
+  };
+
   afterEach(() => {
+    stopWorkers();
     try {
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     } catch {
@@ -87,20 +98,21 @@ M._load = function (req, ...rest) {
 
   const index = (proj: string) => cli(['index', proj, '--quiet']);
 
-  it('index writes the graph file (not .spannercg/spannercg.db) and query reads it back', () => {
+  const dbOf = (proj: string) => path.join(proj, '.spannercg', 'spannercg.db');
+
+  it('index writes the project graph file and query reads it back', () => {
     const r = index(projA);
     expect(r.status, r.stdout + r.stderr).toBe(0);
-    expect(fs.existsSync(graph)).toBe(true);
-    expect(fs.existsSync(path.join(projA, '.spannercg', 'spannercg.db'))).toBe(false);
-    expect(r.stdout + r.stderr).not.toMatch(/SPANNER SDK LOADED/);
+    expect(fs.existsSync(dbOf(projA))).toBe(true);
+    expect(r.stdout + r.stderr).not.toMatch(/SPANNER SDK LOADED|No remote backend configured/);
 
     const q = cli(['query', 'parseToken', '-p', projA]);
     expect(q.status, q.stdout + q.stderr).toBe(0);
     expect(q.stdout).toContain('parseToken');
     expect(q.stdout).toContain('src/auth.ts');
 
-    // The file is a real SQLite graph with the native FTS5 table filled.
-    const db = new DatabaseSync(graph, { readOnly: true });
+    // A real SQLite graph with the native FTS5 table filled.
+    const db = new DatabaseSync(dbOf(projA), { readOnly: true });
     try {
       const nodes = db.prepare('SELECT COUNT(*) AS n FROM nodes').get() as { n: number };
       const fts = db.prepare("SELECT COUNT(*) AS n FROM nodes_fts WHERE nodes_fts MATCH 'parseToken'").get() as { n: number };
@@ -123,14 +135,67 @@ M._load = function (req, ...rest) {
     expect(s.stdout).toContain('Files:');
     expect(s.stderr).not.toMatch(/Unhandled|SPANNER SDK LOADED/);
 
-    // Each `cli()` call is a new process: a later one still finds the data.
-    const again = cli(['query', 'AuthService', '-p', projA]);
-    expect(again.stdout).toContain('AuthService');
+    // Each cli() call is a new process: a later one still finds the data.
+    expect(cli(['query', 'AuthService', '-p', projA]).stdout).toContain('AuthService');
   }, 120000);
+
+  it('two projects share the profile, each with its own graph and only its own symbols', () => {
+    expect(index(projA).status).toBe(0);
+    const b = index(projB);
+    expect(b.status, b.stdout + b.stderr).toBe(0);
+    expect(fs.existsSync(dbOf(projB))).toBe(true);
+
+    expect(cli(['query', 'parseToken', '-p', projA]).stdout).toContain('parseToken');
+    expect(cli(['query', 'other', '-p', projA]).stdout).not.toContain('src/other.ts');
+    expect(cli(['query', 'other', '-p', projB]).stdout).toContain('src/other.ts');
+    expect(cli(['query', 'parseToken', '-p', projB]).stdout).not.toContain('src/auth.ts');
+  }, 120000);
+
+  it('uninit followed by index works again', () => {
+    expect(index(projA).status).toBe(0);
+    const u = cli(['uninit', projA, '--force']);
+    expect(u.status, u.stdout + u.stderr).toBe(0);
+    expect(fs.existsSync(dbOf(projA))).toBe(false);
+    const r = index(projA);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(cli(['query', 'parseToken', '-p', projA]).stdout).toContain('parseToken');
+  }, 120000);
+
+  it('a corrupt graph file is recovered by index', () => {
+    expect(index(projA).status).toBe(0);
+    fs.writeFileSync(dbOf(projA), 'this is not a sqlite database'.repeat(100));
+    for (const ext of ['-wal', '-shm']) fs.rmSync(dbOf(projA) + ext, { force: true });
+    const r = index(projA);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(cli(['query', 'parseToken', '-p', projA]).stdout).toContain('parseToken');
+  }, 120000);
+
+  it('query and explore give the same output as the local (non-sqlite) index', () => {
+    // The same sources in two directories: one indexed with the sqlite profile,
+    // one with no profile (today's local index).
+    const projLocal = path.join(root, 'proj-local');
+    fs.cpSync(projA, projLocal, { recursive: true });
+    const localEnv = { ...env };
+    for (const k of Object.keys(localEnv)) if (/^SPANNERCG_(SPANNER_BACKEND|SQLITE_)/.test(k)) delete localEnv[k];
+
+    const outputs = (proj: string, e: NodeJS.ProcessEnv) => {
+      const run = (args: string[]) => spawnSync(process.execPath, [BIN, ...args], { cwd: root, env: e, encoding: 'utf8', timeout: 60000 });
+      expect(run(['index', proj, '--quiet']).status).toBe(0);
+      const norm = (t: string) => t.split(proj).join('<P>').split(proj.replace(/\\/g, '/')).join('<P>');
+      return [
+        run(['query', 'parseToken', '-p', proj]).stdout,
+        run(['query', 'AuthService', '-p', proj]).stdout,
+        run(['explore', 'AuthService login', '-p', proj]).stdout,
+      ].map(norm);
+    };
+    const local = outputs(projLocal, localEnv);
+    const viaSqlite = outputs(projA, env);
+    expect(local[0]).toContain('parseToken');
+    expect(viaSqlite).toEqual(local);
+  }, 180000);
 
   it('the MCP server answers spannercg_explore from the SQLite file', async () => {
     expect(index(projA).status).toBe(0);
-
     const child = spawn(process.execPath, [BIN, 'serve', '--mcp', '--no-watch'], {
       cwd: projA,
       env,
@@ -174,34 +239,8 @@ M._load = function (req, ...rest) {
       expect(text).not.toMatch(/not initialized|SPANNER SDK LOADED/);
       expect(stderr).not.toMatch(/SPANNER SDK LOADED/);
     } finally {
-      // The server re-execs a worker; on Windows only a tree kill frees the graph file.
-      if (process.platform === 'win32' && child.pid) {
-        spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F']);
-      } else {
-        child.kill('SIGKILL');
-      }
+      child.kill('SIGKILL');
     }
   }, 120000);
 
-  it('a second project cannot take over the graph file, and its index is refused without touching it', () => {
-    expect(index(projA).status).toBe(0);
-    const before = fs.statSync(graph).size;
-
-    const r = index(projB);
-    expect(r.status).not.toBe(0);
-    expect(r.stdout + r.stderr).toMatch(/already belongs to another project/);
-
-    // Project A still answers; B's code never landed in the file.
-    const q = cli(['query', 'parseToken', '-p', projA]);
-    expect(q.stdout).toContain('parseToken');
-    expect(cli(['query', 'other', '-p', projA]).stdout).not.toContain('src/other.ts');
-    expect(fs.statSync(graph).size).toBe(before);
-  }, 120000);
-
-  it('re-running index rebuilds the owner\'s graph in place', () => {
-    expect(index(projA).status).toBe(0);
-    write(projA, 'src/extra.ts', 'export function brandNewSymbol() { return 2; }\n');
-    expect(index(projA).status).toBe(0);
-    expect(cli(['query', 'brandNewSymbol', '-p', projA]).stdout).toContain('brandNewSymbol');
-  }, 120000);
 });

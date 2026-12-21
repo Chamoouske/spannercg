@@ -45,7 +45,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { spawn, StdioOptions } from 'child_process';
-import { findNearestCodeGraphRoot, getGraphDatabasePath, isInitialized } from '../directory';
+import { findNearestCodeGraphRoot, getCodeGraphDir, isInitialized } from '../directory';
 import { StdioTransport } from './transport';
 import { MCPEngine } from './engine';
 import { MCPSession } from './session';
@@ -147,7 +147,7 @@ export function stampLogChunk(chunk: string | Uint8Array): string | Uint8Array {
  */
 export function watchdogProgressPaths(root: string | null): { progressPaths?: string[] } {
   if (!root || !isInitialized(root)) return {};
-  const dbPath = getGraphDatabasePath(root);
+  const dbPath = path.join(getCodeGraphDir(root), 'spannercg.db');
   return { progressPaths: [dbPath, `${dbPath}-wal`] };
 }
 

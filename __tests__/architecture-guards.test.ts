@@ -57,14 +57,32 @@ describe('architecture guards (§5.2.4)', () => {
     expect(pkg.dependencies?.['@google-cloud/spanner']).toBeUndefined();
     expect(pkg.optionalDependencies?.['@google-cloud/spanner']).toBeDefined();
 
-    const client = fs.readFileSync(path.join(ROOT_DIR, 'src/db/spanner-client.ts'), 'utf-8');
-    // No static import/export-from of the SDK (it would load it at require time).
-    expect(/^\s*(?:import|export)\b[^;]*from\s+['"]@google-cloud\/spanner['"]/m.test(client)).toBe(false);
-    // The only require() of the SDK lives inside loadSpannerModule().
-    const body = client.slice(client.indexOf('export function loadSpannerModule'));
-    const fnEnd = body.indexOf('\n}\n');
-    const outside = client.replace(body.slice(0, fnEnd), '');
-    expect(/require\s*\(\s*['"]@google-cloud\/spanner['"]\s*\)/.test(outside)).toBe(false);
+    // Normalize CRLF so the markers below work on Windows checkouts.
+    const client = fs
+      .readFileSync(path.join(ROOT_DIR, 'src/db/spanner-client.ts'), 'utf-8')
+      .replace(/\r\n/g, '\n');
+
+    // Drop the two loader functions, the only places allowed to touch the SDK.
+    let rest = client;
+    for (const marker of ['export function loadSpannerModule(', 'function loadGrpc(']) {
+      const start = rest.indexOf(marker);
+      expect(start, `marker not found: ${marker}`).toBeGreaterThanOrEqual(0);
+      const end = rest.indexOf('\n}\n', start);
+      expect(end, `end of function not found: ${marker}`).toBeGreaterThan(start);
+      rest = rest.slice(0, start) + rest.slice(end + 3);
+    }
+    // Comments may mention the packages.
+    rest = rest.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+
+    const pkgs = '(?:@google-cloud\\/spanner|google-gax)';
+    // require('x') / import('x') anywhere outside the loaders (top level, any line ending).
+    expect(new RegExp(`\\b(?:require|import)\\s*\\(\\s*['"]${pkgs}`).test(rest)).toBe(false);
+    // import 'x' / import ... from 'x' / export ... from 'x' (type-only imports are allowed).
+    expect(
+      new RegExp(`^\\s*(?:import|export)\\s+(?!type\\b)(?:[^'";]*?\\bfrom\\s+)?['"]${pkgs}['"]`, 'm').test(rest)
+    ).toBe(false);
+    // import x = require('...')
+    expect(new RegExp(`=\\s*require\\s*\\(\\s*['"]${pkgs}`).test(rest)).toBe(false);
   });
 
   it('no .endpoint property reads exist in src/ outside connection-profile, spanner-client, setup, and portal display layers', () => {

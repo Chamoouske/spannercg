@@ -157,7 +157,8 @@ export interface SpannerModule {
 
 const SPANNER_SDK_MISSING_MESSAGE =
   'The Spanner backend (cloud/omni) requires the optional "@google-cloud/spanner" package, ' +
-  'which is not installed. Install @google-cloud/spanner (npm install @google-cloud/spanner) ' +
+  'which is missing or failed to load (see the error cause). Install @google-cloud/spanner ' +
+  '(npm install @google-cloud/spanner) ' +
   'to use the spanner backend.';
 
 let injectedSpannerModule: SpannerModule | null = null;
@@ -678,7 +679,7 @@ export function createSpannerClient(
 
     const parsed = parseOmniEndpoint(profile.endpoint);
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const gax = require('google-gax') as { grpc: { credentials: { createInsecure(): unknown } } };
+    const gax = { grpc: loadGrpc() };
 
     // google-gax builds the gRPC target string as `${servicePath}:${port}`
     // (node_modules/google-gax/build/src/grpc.js). IPv6 loopback must be

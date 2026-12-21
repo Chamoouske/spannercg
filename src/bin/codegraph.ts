@@ -796,6 +796,24 @@ async function pushToSpannerIfConfigured(
  * Shared by `spannercg connect` (the dedicated engineer verb) and `setup`'s
  * "Connect" mode, so both entry points behave identically.
  */
+/**
+ * The sqlite registry file of this machine, or null on another backend. A saved or env
+ * registry path that is not valid ends the command with a plain message (not an
+ * unhandled rejection) and the way out.
+ */
+async function resolveSqliteRegistryOrExit(): Promise<string | null> {
+  const { resolveSqliteRegistryPath } = await import('../registry/sqlite-registry-sync');
+  try {
+    return resolveSqliteRegistryPath();
+  } catch (err) {
+    error(
+      `${err instanceof Error ? err.message : String(err)}\n` +
+      'Fix the registry path (config.json or SPANNERCG_SQLITE_REGISTRY), or run `spannercg setup --backend sqlite --reconfigure` to go back to the default.'
+    );
+    process.exit(1);
+  }
+}
+
 async function runConnectFlow(opts: {
   reconfigure?: boolean;
   project?: string;
@@ -1928,8 +1946,7 @@ async function runStatusPortal(
 ): Promise<void> {
   // sqlite profile (PER-162): the registry is a local file, the graphs are the
   // projects' own files — the portal needs no Spanner (and no search runners).
-  const { resolveSqliteRegistryPath } = await import('../registry/sqlite-registry-sync');
-  const sqliteRegistry = resolveSqliteRegistryPath();
+  const sqliteRegistry = await resolveSqliteRegistryOrExit();
   if (sqliteRegistry) {
     const { collectSqlitePortalData } = await import('../portal/collect');
     const collectLocal = () => collectSqlitePortalData({ registryPath: sqliteRegistry, nowMs: Date.now() });
@@ -2103,8 +2120,7 @@ program
     {
       // sqlite profile: `--repo <name>` reads the local registry; plain
       // `status` stays the checkout's own status (below).
-      const { resolveSqliteRegistryPath } = await import('../registry/sqlite-registry-sync');
-      const sqliteRegistry = resolveSqliteRegistryPath();
+      const sqliteRegistry = await resolveSqliteRegistryOrExit();
       if (sqliteRegistry && options.repo) {
         const { collectSqlitePortalData } = await import('../portal/collect');
         const { renderRepoDetail, matchRepo } = await import('../portal/text-status');

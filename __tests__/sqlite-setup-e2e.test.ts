@@ -129,6 +129,21 @@ M._load = function (req, ...rest) {
     expect(fs.existsSync(marker)).toBe(false);
   }, 120000);
 
+  it.each([['status'], ['status', '--html'], ['status', '--repo', 'x'], ['repos'], ['drop-repo', 'x', '--yes']])(
+    'a saved UNC registryPath makes `%s` end with a clean message, not an unhandled rejection', (...args) => {
+      fs.mkdirSync(cfgDir, { recursive: true });
+      fs.writeFileSync(path.join(cfgDir, 'config.json'), JSON.stringify({ backend: 'sqlite', registryPath: '\\\\server\\share\\r.db' }));
+      const r = cli(args);
+      const out = r.stdout + r.stderr;
+      expect(out).not.toMatch(/Unhandled rejection/);
+      expect(r.status, out).toBe(1);
+      expect(out).toMatch(/UNC/);
+      if (args[0] === 'status') expect(out).toMatch(/--reconfigure/);
+      // and setup still recovers
+      expect(cli(['setup', '--backend', 'sqlite', '--no-agents']).status).toBe(0);
+      expect(readCfg().registryPath).toBe(path.join(cfgDir, 'registry.db'));
+    }, 120000);
+
   it('status after setup does not say that nothing is configured', () => {
     expect(cli(['setup', '--backend', 'sqlite', '--no-agents']).status).toBe(0);
     const proj = path.join(root, 'proj2');

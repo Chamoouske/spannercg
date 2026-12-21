@@ -31,7 +31,10 @@
  *   spannercg upgrade [version]  Update SpannerCG to the latest release
  */
 
-// FIRST import, before anything else loads: capture process.ppid while our
+// PATH hardening must run before any module can spawn a child (see harden-path.ts).
+import './harden-path';
+
+// Then: capture process.ppid while our
 // launcher is (almost certainly) still alive. A launcher killed mid-startup
 // otherwise blinds the PPID watchdog forever (#1185) — see early-ppid.ts.
 import '../mcp/early-ppid';

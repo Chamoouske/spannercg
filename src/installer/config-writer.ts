@@ -25,7 +25,7 @@ import {
   writeMcpEntry,
   writePermissionsEntry,
 } from './targets/claude';
-import { readJsonFile } from './targets/shared';
+import { readJsonFile, readJsonFileOrNull } from './targets/shared';
 
 export type InstallLocation = 'global' | 'local';
 
@@ -61,7 +61,8 @@ export function hasPermissions(location: InstallLocation): boolean {
   const file = location === 'global'
     ? path.join(os.homedir(), '.claude', 'settings.json')
     : path.join(process.cwd(), '.claude', 'settings.json');
-  const settings = readJsonFile(file);
+  const settings = readJsonFileOrNull(file);
+  if (!settings) return false;
   const allow = settings.permissions?.allow;
   if (!Array.isArray(allow)) return false;
   return allow.some((p: string) => p.startsWith('mcp__spannercg__'));

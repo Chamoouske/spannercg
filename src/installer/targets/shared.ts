@@ -57,27 +57,57 @@ export function getCodeGraphPermissions(): string[] {
 }
 
 /**
- * Read a JSON file, returning `{}` when missing or unparseable.
- *
- * Unparseable files are backed up to `<path>.backup` BEFORE we return
- * `{}` — so an idempotent re-run never silently deletes a user's
- * existing config that happened to break JSON parse temporarily.
+ * Copy `filePath` to a backup that never overwrites an earlier one:
+ * `<path>.backup`, then `<path>.backup.1`, `.2`, ... Returns the path
+ * written, or null when the copy failed.
  */
-export function readJsonFile(filePath: string): Record<string, any> {
+export function backupWithoutOverwrite(filePath: string): string | null {
+  for (let i = 0; i < 1000; i++) {
+    const target = i === 0 ? filePath + '.backup' : `${filePath}.backup.${i}`;
+    if (fs.existsSync(target)) continue;
+    try {
+      fs.copyFileSync(filePath, target, fs.constants.COPYFILE_EXCL);
+      return target;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/** Parse JSON text, tolerating a leading UTF-8 BOM (Windows editors add one). */
+export function parseJsonText(text: string): Record<string, any> {
+  return JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+}
+
+/**
+ * Read a JSON file; `{}` when missing, `null` when present but unparseable.
+ * A BOM is tolerated. Unparseable files are backed up first (never over an
+ * earlier backup). Callers that WRITE the file back must treat `null` as
+ * "do not touch": writing `{}` over it would destroy the user's content.
+ */
+export function readJsonFileOrNull(filePath: string): Record<string, any> | null {
   if (!fs.existsSync(filePath)) {
     return {};
   }
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    return parseJsonText(fs.readFileSync(filePath, 'utf-8'));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.warn(`  Warning: Could not parse ${path.basename(filePath)}: ${msg}`);
-    console.warn(`  A backup will be created before overwriting.`);
-    try {
-      fs.copyFileSync(filePath, filePath + '.backup');
-    } catch { /* ignore backup failure */ }
-    return {};
+    const backup = backupWithoutOverwrite(filePath);
+    if (backup) console.warn(`  A copy was saved to ${backup}`);
+    return null;
   }
+}
+
+/**
+ * Read a JSON file, returning `{}` when missing or unparseable (after a
+ * non-overwriting backup). Only for files whose loss is harmless; files with
+ * user rules (settings.json) use readJsonFileOrNull and skip the write.
+ */
+export function readJsonFile(filePath: string): Record<string, any> {
+  return readJsonFileOrNull(filePath) ?? {};
 }
 
 /**

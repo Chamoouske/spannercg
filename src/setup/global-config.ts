@@ -120,12 +120,23 @@ export function writeGlobalConfig(next: GlobalSpannerConfig, env: NodeJS.Process
     if ('project' in next && next.project === undefined) {
       delete rawExisting.project;
     }
-    if (rawExisting.backend === 'omni' && next.backend === undefined) {
+    if ((rawExisting.backend === 'omni' || rawExisting.backend === 'sqlite') && next.backend === undefined) {
       delete rawExisting.backend;
     }
   }
 
-  const merged = { ...rawExisting, ...next };
+  const merged: Record<string, unknown> = { ...rawExisting, ...next };
+  // Final cleanup by the backend that will actually be on disk: `next` may
+  // carry stale keys (e.g. built from `...existing`) that the pre-merge
+  // cleanup above cannot remove.
+  if (merged.backend === 'sqlite') {
+    delete merged.project;
+    delete merged.instance;
+    delete merged.endpoint;
+  } else if (merged.backend === 'cloud' || merged.backend === 'omni') {
+    delete merged.graphPath;
+    delete merged.registryPath;
+  }
   // Drop undefined so the file stays clean.
   const clean = Object.fromEntries(Object.entries(merged).filter(([, v]) => v !== undefined));
   const p = globalConfigPath(env);

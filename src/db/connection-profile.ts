@@ -71,6 +71,11 @@ export function defaultSqlitePaths(env: NodeJS.ProcessEnv = process.env): { regi
 /** CON, PRN, AUX, NUL, COM1-9, LPT1-9, CONIN$, CONOUT$ — with or without an extension, trailing dots or spaces. */
 const WINDOWS_RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3]|conin\$|conout\$)(?:[. ].*)?$/i;
 
+/** Public wrapper: validate a registry file path typed by a user or read from a config file. */
+export function validateSqliteRegistryPath(value: string, where: string): string {
+  return validateSqlitePath('registry path', value, where);
+}
+
 /** Validate a SQLite file path: non-empty, absolute (a relative one would depend on the cwd). */
 function validateSqlitePath(label: string, value: string, where: string): string {
   const v = value.trim();

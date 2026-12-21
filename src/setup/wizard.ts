@@ -22,6 +22,7 @@ import { Gcloud, isEnterpriseEdition, type GcpProject, type SpannerInstanceRow }
 import { formatSpannerBackendLabel } from '../db/connection-profile';
 import { REGISTRY_DEFAULT_DATABASE, type RegistryConfig } from '../registry/registry-store';
 import type { GlobalSpannerConfig } from './global-config';
+import { confirmLeaveSqlite } from './sqlite';
 import { CANCEL, type Prompter, type SelectOption } from './prompter';
 
 export { CANCEL } from './prompter';
@@ -81,6 +82,15 @@ export async function runSetup(deps: SetupDeps): Promise<SetupResult> {
         prompt.info('Keeping local Spanner Omni configuration.');
         return { status: 'complete' };
       }
+    }
+  }
+
+  if (prior.backend === 'sqlite') {
+    const decision = await confirmLeaveSqlite(prompt, prior, 'Google Cloud Spanner', deps.nonInteractive);
+    if (decision === 'cancel') return cancelled(prompt);
+    if (decision === 'keep') {
+      prompt.info('Keeping the local files configuration.');
+      return { status: 'complete' };
     }
   }
 

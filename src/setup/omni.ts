@@ -32,6 +32,7 @@ import {
 import { checkOmniHealth, type OmniHealthResult } from '../db/spanner-client';
 import { REGISTRY_DEFAULT_DATABASE, type RegistryConfig } from '../registry/registry-store';
 import type { GlobalSpannerConfig } from './global-config';
+import { confirmLeaveSqlite } from './sqlite';
 
 export const DEFAULT_OMNI_IMAGE_TAG = '2026.r4-lts.1';
 export const DEFAULT_OMNI_STARTUP_WAIT_MS = 20_000;
@@ -59,7 +60,7 @@ export interface SetupCliFlags {
 }
 
 export type SetupFlagValidation =
-  | { ok: true; mode?: 'connect' | 'provision' | 'omni' }
+  | { ok: true; mode?: 'connect' | 'provision' | 'omni' | 'sqlite' }
   | { ok: false; error: string };
 
 /**
@@ -68,10 +69,10 @@ export type SetupFlagValidation =
  */
 export function validateSetupFlags(flags: SetupCliFlags): SetupFlagValidation {
   const backend = flags.backend?.trim().toLowerCase();
-  if (backend !== undefined && backend !== '' && backend !== 'cloud' && backend !== 'omni') {
+  if (backend !== undefined && backend !== '' && backend !== 'cloud' && backend !== 'omni' && backend !== 'sqlite') {
     return {
       ok: false,
-      error: `Invalid --backend="${flags.backend}". Expected "cloud" or "omni".`,
+      error: `Invalid --backend="${flags.backend}". Expected "sqlite", "cloud" or "omni".`,
     };
   }
   const hasCloudFlags = Boolean(
@@ -79,6 +80,15 @@ export function validateSetupFlags(flags: SetupCliFlags): SetupFlagValidation {
   );
   const hasEndpoint = Boolean(flags.endpoint?.trim());
 
+  if (backend === 'sqlite' && (hasCloudFlags || hasEndpoint || flags.registryDb?.trim())) {
+    return {
+      ok: false,
+      error:
+        'Cannot combine --backend sqlite with Google Cloud or Omni flags (--project, --instance, --provision, --endpoint, --registry-db). ' +
+        'The local sqlite backend needs none of them.',
+    };
+  }
+  if (backend === 'sqlite') return { ok: true, mode: 'sqlite' };
   if (backend === 'omni' && hasCloudFlags) {
     return {
       ok: false,
@@ -233,6 +243,15 @@ export async function runOmniSetup(deps: OmniSetupDeps): Promise<OmniSetupResult
         prompt.info('Keeping Google Cloud Spanner configuration.');
         return { status: 'complete', config: existing };
       }
+    }
+  }
+
+  if (existing.backend === 'sqlite') {
+    const decision = await confirmLeaveSqlite(prompt, existing, 'local Spanner Omni', deps.nonInteractive);
+    if (decision === 'cancel') return { status: 'cancelled' };
+    if (decision === 'keep') {
+      prompt.info('Keeping the local files configuration.');
+      return { status: 'complete', config: existing };
     }
   }
 

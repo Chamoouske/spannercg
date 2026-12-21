@@ -796,6 +796,24 @@ async function pushToSpannerIfConfigured(
  * Shared by `spannercg connect` (the dedicated engineer verb) and `setup`'s
  * "Connect" mode, so both entry points behave identically.
  */
+/**
+ * The sqlite registry file of this machine, or null on another backend. A saved or env
+ * registry path that is not valid ends the command with a plain message (not an
+ * unhandled rejection) and the way out.
+ */
+async function resolveSqliteRegistryOrExit(): Promise<string | null> {
+  const { resolveSqliteRegistryPath } = await import('../registry/sqlite-registry-sync');
+  try {
+    return resolveSqliteRegistryPath();
+  } catch (err) {
+    error(
+      `${err instanceof Error ? err.message : String(err)}\n` +
+      'Fix the registry path (config.json or SPANNERCG_SQLITE_REGISTRY), or run `spannercg setup --backend sqlite --reconfigure` to go back to the default.'
+    );
+    process.exit(1);
+  }
+}
+
 async function runConnectFlow(opts: {
   reconfigure?: boolean;
   project?: string;
@@ -875,9 +893,10 @@ program
  */
 program
   .command('setup')
-  .description('Guided setup of the codebase-knowledge backend (Google Cloud Spanner or local Spanner Omni)')
+  .description('Guided setup of the codebase-knowledge backend (local files, Google Cloud Spanner or local Spanner Omni)')
   .option('--reconfigure', 'Re-ask for the connection settings even when this machine is already configured')
-  .option('--backend <backend>', 'Backend kind: "cloud" or "omni"')
+  .option('--backend <backend>', 'Backend kind: "sqlite" (local files, no Google), "cloud" or "omni"')
+  .option('--no-agents', 'With --backend sqlite: do not wire the MCP server into coding agents')
   .option('--endpoint <host:port>', 'Local Spanner Omni loopback endpoint (e.g. localhost:15000)')
   .option('--project <id>', 'Google Cloud project id (for --backend cloud)')
   .option('--instance <id>', 'Google Cloud Spanner instance id (for --backend cloud)')
@@ -891,6 +910,7 @@ program
     instance?: string;
     registryDb?: string;
     provision?: boolean;
+    agents?: boolean;
   }) => {
     const { validateSetupFlags, runOmniSetup } = await import('../setup/omni');
     const validated = validateSetupFlags(opts);
@@ -938,16 +958,54 @@ program
       //  - connect:   engineer connecting to an existing shared Cloud Spanner instance
       //  - provision: platform team creating/verifying a Cloud Spanner Enterprise instance
       //  - omni:      developer running local Spanner Omni in Docker on this machine
+      //  - sqlite:    local files on this machine, no Google Cloud (suggested default)
       const picked = await clack.select({
         message: 'What do you want to do?',
         options: [
+          { value: 'sqlite', label: 'Use local files on this machine (recommended)', hint: 'no Google Cloud, no Docker — each project keeps its graph in .spannercg/' },
           { value: 'connect', label: 'Connect this machine to my team’s shared instance', hint: 'engineer — read the shared graphs, no provisioning' },
           { value: 'provision', label: 'Provision or manage the shared instance', hint: 'platform team — create/verify the Spanner instance' },
           { value: 'omni', label: 'Use local Spanner Omni (Docker on this machine)', hint: 'single-machine local Spanner — no GCP project or ADC needed' },
         ],
       });
       if (clack.isCancel(picked)) return;
-      mode = picked as 'connect' | 'provision' | 'omni';
+      mode = picked as 'connect' | 'provision' | 'omni' | 'sqlite';
+    }
+
+    if (mode === 'sqlite') {
+      const { runSqliteSetup } = await import('../setup/sqlite');
+      const { defaultSqlitePaths, resolveConnectionProfile, validateSqliteRegistryPath } = await import('../db/connection-profile');
+      const sqliteResult = await runSqliteSetup({
+        prompt,
+        readConfig: () => readGlobalConfig(),
+        writeProfile: (profile) => writeConnectionProfile(profile),
+        defaultRegistryPath: () => defaultSqlitePaths().registryPath,
+        validatePath: (p, where) => validateSqliteRegistryPath(p, where),
+        reconfigure: opts.reconfigure,
+        bootstrapRegistry: async (registryPath) => {
+          const { SqliteRegistryStore } = await import('../registry/sqlite-registry-store');
+          const store = await SqliteRegistryStore.openOrCreate(registryPath);
+          try {
+            return { repoCount: (await store.listRepos()).length };
+          } finally {
+            await store.close();
+          }
+        },
+        installAgents: opts.agents === false ? undefined : async (unattended) => {
+          const { runInstallerWithOptions } = await import('../installer');
+          // Wire only the MCP server: no auto-allow rules and no prompt hook unless the
+          // person says yes (interactive), and never `npm install -g` of the Google package.
+          if (unattended) await runInstallerWithOptions({ yes: true, autoAllow: false, promptHook: 'leave', installCli: false });
+          else await runInstallerWithOptions({ installCli: false });
+        },
+        effectiveBackend: () => {
+          const r = resolveConnectionProfile();
+          return r ? { backend: r.profile.backend, registryPath: r.profile.backend === 'sqlite' ? r.profile.registryPath : undefined } : null;
+        },
+        nonInteractive: Boolean(opts.backend || !process.stdin.isTTY),
+      });
+      if (sqliteResult.status === 'bootstrap-failed') process.exitCode = 1;
+      return;
     }
 
     if (mode === 'omni') {
@@ -1096,7 +1154,7 @@ program
       ? `Backend: ${formatSpannerBackendLabel(envCfg)} · database ${envCfg.database}   (from environment)`
       : resolved
         ? `Backend: ${formatSpannerBackendLabel(resolved.profile)}   (${resolved.source === 'env' ? 'from environment' : 'machine config from setup'})`
-        : 'Backend: not configured — run `spannercg setup` to create one';
+        : 'Backend: not configured — run `spannercg setup --backend sqlite` (local files, no Google Cloud) or `spannercg setup`';
     console.log(backendLine);
 
     try {
@@ -1413,7 +1471,7 @@ async function indexPreflight(
     if (sqliteProfile) {
       info('Backend: sqlite — the graph stays in this project\'s .spannercg/spannercg.db; nothing is pushed.');
     } else {
-      info('No remote backend configured — building local knowledge only (run `spannercg setup` to create one).');
+      info('No remote backend configured — building local knowledge only (run `spannercg setup --backend sqlite` for local files, or `spannercg setup` for other backends).');
     }
   }
   const regCfg = resolveRegistryTarget(projectPath);
@@ -1888,8 +1946,7 @@ async function runStatusPortal(
 ): Promise<void> {
   // sqlite profile (PER-162): the registry is a local file, the graphs are the
   // projects' own files — the portal needs no Spanner (and no search runners).
-  const { resolveSqliteRegistryPath } = await import('../registry/sqlite-registry-sync');
-  const sqliteRegistry = resolveSqliteRegistryPath();
+  const sqliteRegistry = await resolveSqliteRegistryOrExit();
   if (sqliteRegistry) {
     const { collectSqlitePortalData } = await import('../portal/collect');
     const collectLocal = () => collectSqlitePortalData({ registryPath: sqliteRegistry, nowMs: Date.now() });
@@ -2063,8 +2120,7 @@ program
     {
       // sqlite profile: `--repo <name>` reads the local registry; plain
       // `status` stays the checkout's own status (below).
-      const { resolveSqliteRegistryPath } = await import('../registry/sqlite-registry-sync');
-      const sqliteRegistry = resolveSqliteRegistryPath();
+      const sqliteRegistry = await resolveSqliteRegistryOrExit();
       if (sqliteRegistry && options.repo) {
         const { collectSqlitePortalData } = await import('../portal/collect');
         const { renderRepoDetail, matchRepo } = await import('../portal/text-status');
@@ -2156,7 +2212,11 @@ program
         console.log(renderInstanceStatus(data, { localNote, exampleRepo }));
         return;
       }
-      if (!options.json) {
+      let onSqlite = false;
+      try {
+        onSqlite = (await import('../db/connection-profile')).resolveConnectionProfile()?.profile.backend === 'sqlite';
+      } catch { /* a bad profile is reported by the commands that need it */ }
+      if (!options.json && !onSqlite) {
         info('No shared instance is configured on this machine — run `spannercg setup` to connect to your team\'s code knowledge. Showing this checkout\'s local working state.');
       }
     }

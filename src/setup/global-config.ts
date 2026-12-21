@@ -35,8 +35,6 @@ export interface GlobalSpannerConfig {
   /** Local Spanner Omni endpoint (host:port on loopback, e.g. localhost:15000).
    *  Absent for Google Cloud Spanner via ADC. Coordinates only; NEVER credentials. */
   endpoint?: string;
-  /** SQLite graph file (absolute path); only with `backend: 'sqlite'`. */
-  graphPath?: string;
   /** SQLite registry file (absolute path); only with `backend: 'sqlite'`. */
   registryPath?: string;
 }
@@ -76,7 +74,6 @@ export function readGlobalConfig(env: NodeJS.ProcessEnv = process.env): GlobalSp
         instance: typeof c.instance === 'string' ? c.instance : undefined,
         registryDatabase: typeof c.registryDatabase === 'string' ? c.registryDatabase : undefined,
         endpoint: typeof c.endpoint === 'string' ? c.endpoint : undefined,
-        graphPath: typeof c.graphPath === 'string' ? c.graphPath : undefined,
         registryPath: typeof c.registryPath === 'string' ? c.registryPath : undefined,
       };
     }
@@ -108,6 +105,7 @@ export function writeGlobalConfig(next: GlobalSpannerConfig, env: NodeJS.Process
     delete rawExisting.project;
     delete rawExisting.instance;
     delete rawExisting.endpoint;
+    delete rawExisting.graphPath; // leftover from earlier versions: the graph is per project
   } else if (next.backend === 'omni') {
     delete rawExisting.project;
     delete rawExisting.instance;
@@ -133,6 +131,7 @@ export function writeGlobalConfig(next: GlobalSpannerConfig, env: NodeJS.Process
     delete merged.project;
     delete merged.instance;
     delete merged.endpoint;
+    delete merged.graphPath;
   } else if (merged.backend === 'cloud' || merged.backend === 'omni') {
     delete merged.graphPath;
     delete merged.registryPath;
@@ -162,7 +161,6 @@ export function writeConnectionProfile(
     return writeGlobalConfig(
       {
         backend: 'sqlite',
-        graphPath: profile.graphPath,
         registryPath: profile.registryPath,
         ...regOpt,
       },
@@ -208,7 +206,6 @@ export function resolveGlobalDefault(env: NodeJS.ProcessEnv = process.env): Glob
     instance: env.SPANNERCG_SPANNER_INSTANCE ?? file.instance,
     registryDatabase: env.SPANNERCG_REGISTRY_DATABASE ?? file.registryDatabase,
     endpoint: env.SPANNERCG_SPANNER_ENDPOINT ?? file.endpoint,
-    graphPath: env.SPANNERCG_SQLITE_GRAPH ?? file.graphPath,
     registryPath: env.SPANNERCG_SQLITE_REGISTRY ?? file.registryPath,
   };
 }

@@ -1327,7 +1327,14 @@ async function indexPreflight(
       info('Repo not bound — building local knowledge only (re-run `spannercg index` in a terminal to bind it, or set SPANNERCG_REGISTRY_REPO_ID).');
     }
   } else {
-    info('No remote backend configured — building local knowledge only (run `spannercg setup` to create one).');
+    const { resolveConnectionProfile } = await import('../db/connection-profile');
+    let sqliteProfile = false;
+    try { sqliteProfile = resolveConnectionProfile()?.profile.backend === 'sqlite'; } catch { /* reported elsewhere */ }
+    if (sqliteProfile) {
+      info('Backend: sqlite — the graph stays in this project\'s .spannercg/spannercg.db; nothing is pushed.');
+    } else {
+      info('No remote backend configured — building local knowledge only (run `spannercg setup` to create one).');
+    }
   }
   const regCfg = resolveRegistryTarget(projectPath);
 
@@ -1925,7 +1932,13 @@ program
     {
       const { resolveRegistryCoords } = await import('../db/attach-resolver');
       const { formatSpannerBackendLabel } = await import('../db/connection-profile');
-      const coords = resolveRegistryCoords();
+      let coords: ReturnType<typeof resolveRegistryCoords>;
+      try {
+        coords = resolveRegistryCoords();
+      } catch (err) {
+        error(err instanceof Error ? err.message : String(err));
+        process.exit(1);
+      }
       if (!coords && options.repo) {
         error('No shared instance is configured — `--repo` reads from the shared instance. Run `spannercg setup` once (or set SPANNERCG_SPANNER_INSTANCE or SPANNERCG_SPANNER_BACKEND=omni).');
         process.exit(1);

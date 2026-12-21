@@ -147,7 +147,8 @@ export function resolveRegistryCoords(env: NodeJS.ProcessEnv = process.env): Reg
     return coordsCache.coords;
   }
   const resolved = resolveConnectionProfile(env);
-  const coords: RegistryConfig | null = !resolved ? null : {
+  // A sqlite profile has no Spanner coordinates: nothing to attach to or push to.
+  const coords: RegistryConfig | null = !resolved || resolved.profile.backend === 'sqlite' ? null : {
     ...fromConnectionProfile(resolved.profile),
     ...(resolved.registryDatabase ? { database: resolved.registryDatabase } : {}),
   };

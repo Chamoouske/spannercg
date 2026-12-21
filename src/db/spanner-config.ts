@@ -58,7 +58,7 @@ export interface SpannerBackendConfig {
 export function envSpannerBackendConfig(env: NodeJS.ProcessEnv = process.env): SpannerBackendConfig | null {
   const resolved = resolveConnectionProfile(env);
   const database = env.SPANNERCG_SPANNER_DATABASE?.trim();
-  if (!resolved || resolved.source !== 'env' || !database) return null;
+  if (!resolved || resolved.profile.backend === 'sqlite' || resolved.source !== 'env' || !database) return null;
   return {
     ...fromConnectionProfile(resolved.profile),
     database,
@@ -178,7 +178,7 @@ export interface RegistryBackendConfig {
 export function envRegistryBackendConfig(env: NodeJS.ProcessEnv = process.env): RegistryBackendConfig | null {
   const resolved = resolveConnectionProfile(env);
   const repoId = env.SPANNERCG_REGISTRY_REPO_ID?.trim();
-  if (!resolved || resolved.source !== 'env' || !repoId) return null;
+  if (!resolved || resolved.profile.backend === 'sqlite' || resolved.source !== 'env' || !repoId) return null;
   return {
     ...fromConnectionProfile(resolved.profile),
     ...(resolved.registryDatabase ? { database: resolved.registryDatabase } : {}),

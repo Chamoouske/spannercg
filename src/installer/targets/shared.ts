@@ -18,6 +18,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { backupWithoutOverwrite, parseJsonText } from '../../utils/json-file';
 import {
   SPANNERCG_INSTRUCTIONS_BLOCK,
   SPANNERCG_SECTION_START,
@@ -56,26 +57,48 @@ export function getCodeGraphPermissions(): string[] {
   return ['mcp__spannercg__*'];
 }
 
+const warnedUnreadable = new Set<string>();
+
 /**
- * Read a JSON file, returning `{}` when missing or unparseable.
- *
- * Unparseable files are backed up to `<path>.backup` BEFORE we return
- * `{}` — so an idempotent re-run never silently deletes a user's
- * existing config that happened to break JSON parse temporarily.
+ * Read a JSON file; `{}` when missing, `null` when present but unparseable.
+ * A BOM is tolerated. Makes NO copy and writes nothing: a caller that gets
+ * `null` must leave the file untouched (writing `{}` would destroy the
+ * user's content). Warns once per file per process.
+ */
+export function readJsonFileOrNull(filePath: string): Record<string, any> | null {
+  if (!fs.existsSync(filePath)) {
+    return {};
+  }
+  try {
+    return parseJsonText(fs.readFileSync(filePath, 'utf-8'));
+  } catch (err) {
+    if (!warnedUnreadable.has(filePath)) {
+      warnedUnreadable.add(filePath);
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`  Warning: Could not parse ${filePath}: ${msg}`);
+      console.warn(`  The file was left as it was; spannercg permissions and hooks were NOT added or removed there. Fix the file and run again.`);
+    }
+    return null;
+  }
+}
+
+/**
+ * Read a JSON file, returning `{}` when missing or unparseable. For files
+ * that are about to be rewritten from `{}`: the unparseable original is
+ * copied first (never over an earlier copy). Files with user rules
+ * (settings.json) use readJsonFileOrNull and skip the write instead.
  */
 export function readJsonFile(filePath: string): Record<string, any> {
   if (!fs.existsSync(filePath)) {
     return {};
   }
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    return parseJsonText(fs.readFileSync(filePath, 'utf-8'));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.warn(`  Warning: Could not parse ${path.basename(filePath)}: ${msg}`);
-    console.warn(`  A backup will be created before overwriting.`);
-    try {
-      fs.copyFileSync(filePath, filePath + '.backup');
-    } catch { /* ignore backup failure */ }
+    const backup = backupWithoutOverwrite(filePath);
+    if (backup) console.warn(`  A copy was saved to ${backup} before overwriting.`);
     return {};
   }
 }

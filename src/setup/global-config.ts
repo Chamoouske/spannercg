@@ -24,6 +24,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { backupWithoutOverwrite, parseJsonText } from '../utils/json-file';
 import type { ProfileBackendKind, SpannerConnectionProfile } from '../db/connection-profile';
 
 export interface GlobalSpannerConfig {
@@ -65,7 +66,7 @@ export function readGlobalConfig(env: NodeJS.ProcessEnv = process.env): GlobalSp
     return {};
   }
   try {
-    const parsed = JSON.parse(raw) as unknown;
+    const parsed = parseJsonText(raw) as unknown;
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       const c = parsed as Record<string, unknown>;
       return {
@@ -93,10 +94,25 @@ export function writeGlobalConfig(next: GlobalSpannerConfig, env: NodeJS.Process
   // Merge over the RAW file (not the allowlisted read) so a field a future
   // version adds survives a round-trip through an older binary.
   let rawExisting: Record<string, unknown> = {};
+  let existingText: string | null = null;
   try {
-    const parsed = JSON.parse(fs.readFileSync(globalConfigPath(env), 'utf8')) as unknown;
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) rawExisting = parsed as Record<string, unknown>;
-  } catch { /* absent or corrupt — start fresh */ }
+    existingText = fs.readFileSync(globalConfigPath(env), 'utf8');
+  } catch { /* absent: start fresh */ }
+  if (existingText !== null) {
+    let usable = false;
+    try {
+      const parsed = parseJsonText(existingText) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        rawExisting = parsed as Record<string, unknown>;
+        usable = true;
+      }
+    } catch { /* corrupt: copy it below */ }
+    if (!usable) {
+      // About to replace a file we could not read: keep a copy first.
+      const saved = backupWithoutOverwrite(globalConfigPath(env));
+      process.stderr.write(`[spannercg] Warning: ${globalConfigPath(env)} was unreadable and will be replaced.${saved ? ` A copy was saved to ${saved}.` : ''}\n`);
+    }
+  }
 
   // Switch-safe cleanup: switching to omni drops cloud project/instance;
   // switching to cloud (or writing a cloud instance without endpoint) drops

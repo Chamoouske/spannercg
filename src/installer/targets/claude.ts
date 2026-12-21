@@ -40,6 +40,7 @@ import {
   getMcpServerConfig,
   jsonDeepEqual,
   readJsonFile,
+  readJsonFileOrNull,
   removeMarkedSection,
   writeJsonFile,
   upsertInstructionsEntry,
@@ -177,8 +178,11 @@ class ClaudeCodeTarget implements AgentTarget {
 
     // 2. Permissions
     const settingsPath = settingsJsonPath(loc);
-    const settings = readJsonFile(settingsPath);
-    if (Array.isArray(settings.permissions?.allow)) {
+    const settings = readJsonFileOrNull(settingsPath);
+    if (settings === null) {
+      // Unreadable: leave it alone rather than rewrite it (see readJsonFileOrNull).
+      files.push({ path: settingsPath, action: 'unchanged' });
+    } else if (Array.isArray(settings.permissions?.allow)) {
       const before = settings.permissions.allow.length;
       settings.permissions.allow = settings.permissions.allow.filter(
         (p: string) => !p.startsWith('mcp__spannercg__'),
@@ -349,7 +353,8 @@ function removeHookCommandsMatching(
   const file = settingsJsonPath(loc);
   if (!fs.existsSync(file)) return { path: file, action: 'not-found' };
 
-  const settings = readJsonFile(file);
+  const settings = readJsonFileOrNull(file);
+  if (settings === null) return { path: file, action: 'unchanged' };
   const hooks = settings.hooks;
   if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) {
     return { path: file, action: 'unchanged' };
@@ -408,7 +413,8 @@ export function removePromptHookEntry(loc: Location): WriteResult['files'][numbe
 
 export function writePermissionsEntry(loc: Location): WriteResult['files'][number] {
   const file = settingsJsonPath(loc);
-  const settings = readJsonFile(file);
+  const settings = readJsonFileOrNull(file);
+  if (settings === null) return { path: file, action: 'unchanged' };
   const created = !fs.existsSync(file);
 
   if (!settings.permissions) settings.permissions = {};
@@ -440,7 +446,8 @@ export function writePermissionsEntry(loc: Location): WriteResult['files'][numbe
 export function writePromptHookEntry(loc: Location): WriteResult['files'][number] {
   const file = settingsJsonPath(loc);
   const created = !fs.existsSync(file);
-  const settings = readJsonFile(file);
+  const settings = readJsonFileOrNull(file);
+  if (settings === null) return { path: file, action: 'unchanged' };
 
   if (!settings.hooks || typeof settings.hooks !== 'object' || Array.isArray(settings.hooks)) {
     settings.hooks = {};

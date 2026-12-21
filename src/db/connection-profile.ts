@@ -7,16 +7,21 @@
  */
 
 /**
- * Discriminated-union Spanner connection profile (`cloud` vs `omni`),
+ * Discriminated-union connection profile (`cloud`, `omni` or `sqlite`),
  * loopback-only Omni endpoint validation, and two-layer configuration
  * resolution (All-from-Env OR All-from-File for Layer 1 connection identity;
  * per-run target selectors in Layer 2).
  */
 
 import * as fs from 'fs';
-import { globalConfigPath } from '../setup/global-config';
+import * as path from 'path';
+import { globalConfigDir, globalConfigPath } from '../setup/global-config';
 
+/** Backends that talk to Spanner (the SDK-backed ones). */
 export type SpannerBackendKind = 'cloud' | 'omni';
+
+/** Every backend a connection profile can select. */
+export type ProfileBackendKind = SpannerBackendKind | 'sqlite';
 
 export type SpannerConnectionProfile =
   | {
@@ -29,7 +34,16 @@ export type SpannerConnectionProfile =
       readonly endpoint: string;
       readonly project: 'default';
       readonly instance: 'default';
+    }
+  | {
+      /** Local SQLite files; nothing from Google Cloud. Paths are absolute. */
+      readonly backend: 'sqlite';
+      readonly graphPath: string;
+      readonly registryPath: string;
     };
+
+/** The profiles that talk to Spanner (everything except `sqlite`). */
+export type SpannerBackendProfile = Extract<SpannerConnectionProfile, { backend: SpannerBackendKind }>;
 
 export interface ResolvedConnectionProfile {
   readonly profile: SpannerConnectionProfile;
@@ -43,6 +57,37 @@ export class SpannerConfigError extends Error {
     this.name = 'SpannerConfigError';
   }
 }
+
+export const DEFAULT_SQLITE_GRAPH_FILE = 'graph.db';
+export const DEFAULT_SQLITE_REGISTRY_FILE = 'registry.db';
+
+/** Default SQLite file locations: next to `config.json` (see `globalConfigPath`). */
+export function defaultSqlitePaths(
+  env: NodeJS.ProcessEnv = process.env
+): { graphPath: string; registryPath: string } {
+  const dir = globalConfigDir(env);
+  return {
+    graphPath: path.join(dir, DEFAULT_SQLITE_GRAPH_FILE),
+    registryPath: path.join(dir, DEFAULT_SQLITE_REGISTRY_FILE),
+  };
+}
+
+/** Validate a SQLite file path: non-empty, absolute (a relative one would depend on the cwd). */
+function validateSqlitePath(label: string, value: string, where: string): string {
+  const v = value.trim();
+  if (!v) {
+    throw new SpannerConfigError(`Invalid SQLite ${label} in ${where}: path is empty.`);
+  }
+  if (v.includes('\0')) {
+    throw new SpannerConfigError(`Invalid SQLite ${label} in ${where}: path contains a NUL byte.`);
+  }
+  if (!path.isAbsolute(v)) {
+    throw new SpannerConfigError(`Invalid SQLite ${label} "${v}" in ${where}: use an absolute path.`);
+  }
+  return path.normalize(v);
+}
+
+const BACKEND_LIST = '"cloud", "omni" or "sqlite"';
 
 export const DEFAULT_OMNI_PORT = 15000;
 export const DEFAULT_OMNI_ENDPOINT = `localhost:${DEFAULT_OMNI_PORT}`;
@@ -224,7 +269,7 @@ export function resolveConnectionProfile(
     if (val) {
       throw new SpannerConfigError(
         `${key} has been removed. Configure Spanner using the single SPANNERCG_SPANNER_* namespace ` +
-        '(SPANNERCG_SPANNER_BACKEND=cloud|omni, SPANNERCG_SPANNER_INSTANCE, SPANNERCG_SPANNER_PROJECT, or SPANNERCG_SPANNER_ENDPOINT).'
+        '(SPANNERCG_SPANNER_BACKEND=cloud|omni|sqlite, SPANNERCG_SPANNER_INSTANCE, SPANNERCG_SPANNER_PROJECT, or SPANNERCG_SPANNER_ENDPOINT).'
       );
     }
   }
@@ -234,16 +279,47 @@ export function resolveConnectionProfile(
   const envProject = env.SPANNERCG_SPANNER_PROJECT?.trim() || undefined;
   const envInstance = env.SPANNERCG_SPANNER_INSTANCE?.trim() || undefined;
   const envRegistryDb = env.SPANNERCG_REGISTRY_DATABASE?.trim() || undefined;
+  const envGraphPath = env.SPANNERCG_SQLITE_GRAPH?.trim() || undefined;
+  const envRegistryPath = env.SPANNERCG_SQLITE_REGISTRY?.trim() || undefined;
 
-  const hasLayer1Env = Boolean(envBackend || envEndpoint || envProject || envInstance);
+  const hasLayer1Env = Boolean(
+    envBackend || envEndpoint || envProject || envInstance || envGraphPath || envRegistryPath
+  );
 
   if (hasLayer1Env) {
-    if (envBackend !== undefined && envBackend !== 'cloud' && envBackend !== 'omni') {
+    if (envBackend !== undefined && envBackend !== 'cloud' && envBackend !== 'omni' && envBackend !== 'sqlite') {
       throw new SpannerConfigError(
-        `Invalid SPANNERCG_SPANNER_BACKEND="${envBackend}": expected "cloud" or "omni".`
+        `Invalid SPANNERCG_SPANNER_BACKEND="${envBackend}": expected ${BACKEND_LIST}.`
       );
     }
-    const backend: SpannerBackendKind = envBackend ?? 'cloud';
+    const backend: ProfileBackendKind = envBackend ?? 'cloud';
+
+    if (backend === 'sqlite') {
+      if (envProject || envInstance || envEndpoint) {
+        throw new SpannerConfigError(
+          'SPANNERCG_SPANNER_PROJECT / _INSTANCE / _ENDPOINT cannot be used with SPANNERCG_SPANNER_BACKEND=sqlite.'
+        );
+      }
+      const def = defaultSqlitePaths(env);
+      return {
+        profile: {
+          backend: 'sqlite',
+          graphPath: envGraphPath
+            ? validateSqlitePath('graph path', envGraphPath, 'SPANNERCG_SQLITE_GRAPH')
+            : def.graphPath,
+          registryPath: envRegistryPath
+            ? validateSqlitePath('registry path', envRegistryPath, 'SPANNERCG_SQLITE_REGISTRY')
+            : def.registryPath,
+        },
+        source: 'env',
+        ...(envRegistryDb ? { registryDatabase: envRegistryDb } : {}),
+      };
+    }
+    if (envGraphPath || envRegistryPath) {
+      throw new SpannerConfigError(
+        'SPANNERCG_SQLITE_GRAPH / SPANNERCG_SQLITE_REGISTRY require SPANNERCG_SPANNER_BACKEND=sqlite.'
+      );
+    }
 
     if (backend === 'omni') {
       if (envProject && envProject !== 'default') {
@@ -322,18 +398,45 @@ export function resolveConnectionProfile(
   const rawProject = typeof rawObj.project === 'string' ? rawObj.project.trim() : undefined;
   const rawInstance = typeof rawObj.instance === 'string' ? rawObj.instance.trim() : undefined;
   const fileRegistryDb = typeof rawObj.registryDatabase === 'string' ? rawObj.registryDatabase.trim() : undefined;
+  const rawGraphPath = typeof rawObj.graphPath === 'string' ? rawObj.graphPath.trim() : undefined;
+  const rawRegistryPath = typeof rawObj.registryPath === 'string' ? rawObj.registryPath.trim() : undefined;
 
-  if (!rawBackend && !rawEndpoint && !rawProject && !rawInstance) {
+  if (!rawBackend && !rawEndpoint && !rawProject && !rawInstance && !rawGraphPath && !rawRegistryPath) {
     return null;
   }
 
-  if (rawBackend !== undefined && rawBackend !== 'cloud' && rawBackend !== 'omni') {
+  if (rawBackend !== undefined && rawBackend !== 'cloud' && rawBackend !== 'omni' && rawBackend !== 'sqlite') {
     throw new SpannerConfigError(
-      `Invalid backend "${rawBackend}" in ${cfgPath}: expected "cloud" or "omni". Run \`spannercg setup --reconfigure\`.`
+      `Invalid backend "${rawBackend}" in ${cfgPath}: expected ${BACKEND_LIST}. Run \`spannercg setup --reconfigure\`.`
     );
   }
 
-  const backend: SpannerBackendKind = rawBackend ?? 'cloud';
+  const backend: ProfileBackendKind = rawBackend ?? 'cloud';
+  if (backend === 'sqlite') {
+    if (rawProject || rawInstance || rawEndpoint) {
+      throw new SpannerConfigError(
+        `Malformed SQLite config in ${cfgPath}: "project", "instance" and "endpoint" cannot be used with backend "sqlite". Run \`spannercg setup --reconfigure\`.`
+      );
+    }
+    const def = defaultSqlitePaths(env);
+    const registryDatabase = envRegistryDb || fileRegistryDb || undefined;
+    return {
+      profile: {
+        backend: 'sqlite',
+        graphPath: rawGraphPath ? validateSqlitePath('graph path', rawGraphPath, cfgPath) : def.graphPath,
+        registryPath: rawRegistryPath
+          ? validateSqlitePath('registry path', rawRegistryPath, cfgPath)
+          : def.registryPath,
+      },
+      source: 'file',
+      ...(registryDatabase ? { registryDatabase } : {}),
+    };
+  }
+  if (rawGraphPath || rawRegistryPath) {
+    throw new SpannerConfigError(
+      `Malformed Spanner config in ${cfgPath}: "graphPath"/"registryPath" require "backend": "sqlite". Run \`spannercg setup --reconfigure\`.`
+    );
+  }
   if (backend === 'omni') {
     if (rawProject && rawProject !== 'default') {
       throw new SpannerConfigError(
@@ -382,22 +485,44 @@ export function resolveConnectionProfile(
 }
 
 export interface SpannerCoordsLike {
-  backend?: SpannerBackendKind | null;
+  backend?: ProfileBackendKind | null;
   gcpProjectId?: string | null;
   project?: string | null;
   instance?: string | null;
   endpoint?: string | null;
+  graphPath?: string | null;
+  registryPath?: string | null;
 }
 
 /**
  * Normalize a config/options object into a validated `SpannerConnectionProfile`.
- * `backend` defaults to `'cloud'` when omitted; `'omni'` is never inferred from
+ * `backend` defaults to `'cloud'` when omitted (`'sqlite'` fills missing paths with the defaults); `'omni'` is never inferred from
  * `endpoint` alone (an `endpoint` without `backend: 'omni'` throws `SpannerConfigError`).
  */
+export function toConnectionProfile(
+  cfg: SpannerCoordsLike & { backend?: SpannerBackendKind | null }
+): SpannerBackendProfile;
+export function toConnectionProfile(cfg: SpannerCoordsLike): SpannerConnectionProfile;
 export function toConnectionProfile(cfg: SpannerCoordsLike): SpannerConnectionProfile {
-  const backend: SpannerBackendKind = cfg.backend ?? 'cloud';
-  if (backend !== 'cloud' && backend !== 'omni') {
-    throw new SpannerConfigError(`Invalid Spanner backend "${String(backend)}": expected "cloud" or "omni".`);
+  const backend: ProfileBackendKind = cfg.backend ?? 'cloud';
+  if (backend !== 'cloud' && backend !== 'omni' && backend !== 'sqlite') {
+    throw new SpannerConfigError(`Invalid backend "${String(backend)}": expected ${BACKEND_LIST}.`);
+  }
+  if (backend === 'sqlite') {
+    if (cfg.endpoint || cfg.instance || cfg.project || cfg.gcpProjectId) {
+      throw new SpannerConfigError('SQLite backend does not take "project", "instance" or "endpoint".');
+    }
+    const def = defaultSqlitePaths();
+    return {
+      backend: 'sqlite',
+      graphPath: cfg.graphPath ? validateSqlitePath('graph path', cfg.graphPath, 'profile') : def.graphPath,
+      registryPath: cfg.registryPath
+        ? validateSqlitePath('registry path', cfg.registryPath, 'profile')
+        : def.registryPath,
+    };
+  }
+  if (cfg.graphPath || cfg.registryPath) {
+    throw new SpannerConfigError('"graphPath"/"registryPath" require backend: "sqlite".');
   }
   if (backend === 'cloud' && cfg.endpoint) {
     throw new SpannerConfigError('Spanner "endpoint" requires backend: "omni".');
@@ -447,6 +572,11 @@ export function fromConnectionProfile(
   database?: string;
   endpoint?: string;
 } {
+  if (profile.backend === 'sqlite') {
+    throw new SpannerConfigError(
+      'A "sqlite" profile has no Spanner coordinates (project/instance/endpoint); use its graphPath/registryPath.'
+    );
+  }
   if (profile.backend === 'omni') {
     return {
       backend: 'omni',
@@ -475,6 +605,7 @@ export function isOmniConfig(cfg: SpannerCoordsLike | null | undefined): boolean
 /**
  * Format a human-readable backend label:
  * - Omni: `omni @ localhost:15000`
+ * - SQLite: `sqlite @ <graph path>`
  * - Cloud: `instance <id>` (or just `<id>` when `bareInstance` is set)
  * Never throws when called from error-reporting paths.
  */
@@ -485,12 +616,18 @@ export function formatSpannerBackendLabel(
   if (!cfgOrProfile) return 'unknown Spanner backend';
   try {
     const profile = toConnectionProfile(cfgOrProfile);
+    if (profile.backend === 'sqlite') {
+      return `sqlite @ ${profile.graphPath}`;
+    }
     if (profile.backend === 'omni') {
       return `omni @ ${profile.endpoint}`;
     }
     return opts?.bareInstance ? profile.instance : `instance ${profile.instance}`;
   } catch {
     const raw = cfgOrProfile as SpannerCoordsLike;
+    if (raw.backend === 'sqlite') {
+      return `sqlite @ ${raw.graphPath || 'default path'}`;
+    }
     if (raw.backend === 'omni' || raw.endpoint) {
       return `omni @ ${raw.endpoint || DEFAULT_OMNI_ENDPOINT}`;
     }
@@ -526,9 +663,9 @@ export function parsePushWorkerProfile(raw: string | undefined): SpannerConnecti
     throw new SpannerConfigError('Invalid SPANNERCG_PUSHW_PROFILE payload: expected a JSON object.');
   }
   const obj = parsed as Record<string, unknown>;
-  if (obj.backend !== 'cloud' && obj.backend !== 'omni') {
+  if (obj.backend !== 'cloud' && obj.backend !== 'omni' && obj.backend !== 'sqlite') {
     throw new SpannerConfigError(
-      `Invalid backend in SPANNERCG_PUSHW_PROFILE: expected "cloud" or "omni", got "${String(obj.backend)}".`
+      `Invalid backend in SPANNERCG_PUSHW_PROFILE: expected ${BACKEND_LIST}, got "${String(obj.backend)}".`
     );
   }
   return toConnectionProfile({
@@ -536,5 +673,7 @@ export function parsePushWorkerProfile(raw: string | undefined): SpannerConnecti
     project: typeof obj.project === 'string' ? obj.project : undefined,
     instance: typeof obj.instance === 'string' ? obj.instance : undefined,
     endpoint: typeof obj.endpoint === 'string' ? obj.endpoint : undefined,
+    graphPath: typeof obj.graphPath === 'string' ? obj.graphPath : undefined,
+    registryPath: typeof obj.registryPath === 'string' ? obj.registryPath : undefined,
   });
 }

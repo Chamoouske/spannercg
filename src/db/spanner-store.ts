@@ -94,7 +94,7 @@ import { parseQuery, boundedEditDistance } from '../search/query-parser';
 import {
   toConnectionProfile,
   type SpannerBackendKind,
-  type SpannerConnectionProfile,
+  type SpannerBackendProfile,
 } from './connection-profile';
 import {
   createSpannerClient,
@@ -408,7 +408,7 @@ export class SpannerStore implements GraphStore {
     private readonly mod: SpannerModule,
     private readonly client: SpannerClient,
     private readonly db: SpannerDatabase,
-    private readonly profile: SpannerConnectionProfile
+    private readonly profile: SpannerBackendProfile
   ) {}
 
   private async ensureReady(): Promise<void> {

@@ -353,7 +353,7 @@ export class HeartbeatRunner {
   private lastSuccess = Date.now();
   private fenced = false;
 
-  constructor(private readonly ledger: JobLedger, private readonly handle: JobHandle) {}
+  constructor(private readonly ledger: { heartbeat(handle: JobHandle): Promise<boolean> }, private readonly handle: JobHandle) {}
 
   start(): void {
     const interval = Math.max(1_000, Math.floor(this.handle.ttlMs / 6));

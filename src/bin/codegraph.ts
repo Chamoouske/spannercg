@@ -670,11 +670,42 @@ async function resolveNoLocalState(
   return shouldDefaultNoLocalState(projectPath);
 }
 
+/** --quiet runs: record the project in the sqlite registry (no output); a
+ *  failure is an error exit like the Spanner push's. */
+async function recordSqliteRegistryQuiet(
+  cg: { isAttached(): boolean; recordInSqliteRegistry(kind: 'index' | 'sync'): Promise<unknown> },
+  kind: 'index' | 'sync',
+): Promise<void> {
+  if (cg.isAttached()) return;
+  try {
+    await cg.recordInSqliteRegistry(kind);
+  } catch (err) {
+    error(`Registry update failed: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
+}
+
 async function pushToSpannerIfConfigured(
   clack: typeof import('@clack/prompts'),
-  cg: { hasSpannerBackend(): boolean; isAttached(): boolean; pushToSpanner(o?: { noScip?: boolean; storeSource?: boolean }): Promise<{ filesPushed: number; filesDeleted: number; unchanged: number; edgesRestored: number; registry?: { filesPushed: number; filesRemoved: number; defRows: number; refRows: number; unchanged: number } }> },
-  opts?: { noLocalState?: boolean; noScip?: boolean; storeSource?: boolean; hardFail?: boolean; projectPath?: string },
+  cg: { hasSpannerBackend(): boolean; isAttached(): boolean; recordInSqliteRegistry(kind: 'index' | 'sync'): Promise<{ repoId: string; registry: { filesPushed: number; filesRemoved: number; defRows: number; refRows: number; unchanged: number } } | null>; pushToSpanner(o?: { noScip?: boolean; storeSource?: boolean }): Promise<{ filesPushed: number; filesDeleted: number; unchanged: number; edgesRestored: number; registry?: { filesPushed: number; filesRemoved: number; defRows: number; refRows: number; unchanged: number } }> },
+  opts?: { noLocalState?: boolean; noScip?: boolean; storeSource?: boolean; hardFail?: boolean; projectPath?: string; kind?: 'index' | 'sync' },
 ): Promise<void> {
+  // sqlite profile: the graph already is the project's own file; what is left
+  // to publish is the registry entry (folder, languages, symbol catalog, job).
+  if (!cg.isAttached()) {
+    try {
+      const { resolveSqliteRegistryPath } = await import('../registry/sqlite-registry-sync');
+      if (resolveSqliteRegistryPath()) {
+        const rec = await cg.recordInSqliteRegistry(opts?.kind ?? 'index');
+        if (rec) clack.log.success(`Registry: recorded "${rec.repoId}" (${formatNumber(rec.registry.filesPushed)} file${rec.registry.filesPushed === 1 ? '' : 's'} updated, ${formatNumber(rec.registry.unchanged)} unchanged)`);
+        return;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (opts?.hardFail) { error(`Registry update failed: ${msg}`); process.exitCode = 1; } else { clack.log.warn(`Registry update failed: ${msg}`); }
+      return;
+    }
+  }
   if (!cg.hasSpannerBackend() || cg.isAttached()) return;
   try {
     const started = Date.now();
@@ -1186,6 +1217,55 @@ program
 
     clack.intro(`Deleting the remote codebase knowledge for "${repoId}"`);
     try {
+      // sqlite profile (PER-162): purge the repo's registry rows from the local
+      // registry file. The project's own graph file is NOT deleted (it is the
+      // project's local index — `spannercg uninit` removes it).
+      const { resolveSqliteRegistryPath } = await import('../registry/sqlite-registry-sync');
+      const sqliteRegistry = resolveSqliteRegistryPath();
+      if (sqliteRegistry) {
+        const { SqliteRegistryStore } = await import('../registry/sqlite-registry-store');
+        const sreg = SqliteRegistryStore.openOrCreate(sqliteRegistry);
+        try {
+          const plan = await planDropRepo(sreg, repoId);
+          if (!plan.repoRowExists && plan.counts.files + plan.counts.defs + plan.counts.refs + plan.counts.jobs === 0) {
+            clack.log.info(`"${repoId}" has no records in the local registry — nothing to drop.`);
+            clack.outro('');
+            return;
+          }
+          if (plan.liveWriter) {
+            clack.log.error(`Another indexing run is active on "${repoId}" (job ${plan.liveWriter.jobId}, state ${plan.liveWriter.state}, heartbeat ${plan.liveWriter.heartbeatAgeSec}s ago). Wait for it; a crashed run's heartbeat expires on its own.`);
+            process.exitCode = 1;
+            clack.outro('');
+            return;
+          }
+          const n = (x: number) => x.toLocaleString('en-US');
+          clack.note(
+            `registry file    ${sqliteRegistry}\n` +
+            `registry rows    ${n(plan.counts.files)} files · ${n(plan.counts.defs)} defs · ${n(plan.counts.refs)} refs · ${n(plan.counts.jobs)} jobs of history\n` +
+            `graph file       ${plan.graphDatabase ?? '(none recorded)'} (kept — \`spannercg uninit\` removes it)`,
+            'This deletes'
+          );
+          if (!options.yes) {
+            if (!process.stdout.isTTY) {
+              clack.log.error('Refusing to drop without confirmation — pass --yes in non-interactive runs.');
+              process.exitCode = 1;
+              clack.outro('');
+              return;
+            }
+            const typed = await clack.text({ message: `Type the repoId to confirm: ${repoId}`, placeholder: repoId });
+            if (clack.isCancel(typed) || (typed as string).trim() !== repoId) {
+              clack.outro('Cancelled — nothing deleted.');
+              return;
+            }
+          }
+          const purged = await sreg.purgeRepo(repoId);
+          clack.log.success(`Dropped "${repoId}" from the registry: ${n(purged.files)} files · ${n(purged.defs)} defs · ${n(purged.refs)} refs · ${n(purged.jobs)} jobs`);
+          clack.outro('Re-index anytime:  spannercg index');
+        } finally {
+          await sreg.close().catch(() => undefined);
+        }
+        return;
+      }
       // Backend resolution: env, else the machine config from `setup` /
       // `connect`. Without either there is nothing to drop from.
       const { fromConnectionProfile, formatSpannerBackendLabel, toConnectionProfile } = await import('../db/connection-profile');
@@ -1561,6 +1641,7 @@ program
               process.exit(1);
             }
           }
+          await recordSqliteRegistryQuiet(cg, 'index');
           cg.destroy();
           return;
         }
@@ -1585,7 +1666,7 @@ program
         const result = await renderIndex();
 
         printIndexResult(clack, result, projectPath);
-        await pushToSpannerIfConfigured(clack, cg, { noLocalState, noScip: options.scipGuard === false, storeSource: options.storeSource, hardFail: true, projectPath });
+        await pushToSpannerIfConfigured(clack, cg, { noLocalState, noScip: options.scipGuard === false, storeSource: options.storeSource, hardFail: true, projectPath, kind: 'index' });
 
         // Empty graph at a git super-repo → likely `.gitignore`d child repos;
         // name them and offer to opt in instead of a silent 0-node result (#1156).
@@ -1747,6 +1828,7 @@ program
 
       if (options.quiet) {
         await cg.sync({ scipIndexPath });
+        await recordSqliteRegistryQuiet(cg, 'sync');
         cg.destroy();
         return;
       }
@@ -1777,7 +1859,7 @@ program
         clack.log.info(`${details.join(', ')} ${getGlyphs().dash} ${formatNumber(result.nodesUpdated)} symbol${result.nodesUpdated === 1 ? '' : 's'} updated in ${formatDuration(result.durationMs)}`);
       }
 
-      await pushToSpannerIfConfigured(clack, cg, { noScip: options.scipGuard === false, storeSource: options.storeSource, projectPath });
+      await pushToSpannerIfConfigured(clack, cg, { noScip: options.scipGuard === false, storeSource: options.storeSource, projectPath, kind: 'sync' });
 
       if (!process.exitCode) clack.outro('Done');
       cg.destroy();
@@ -1804,6 +1886,50 @@ async function runStatusPortal(
   projectPath: string,
   options: { html?: string | boolean; dashboard?: boolean; port?: number },
 ): Promise<void> {
+  // sqlite profile (PER-162): the registry is a local file, the graphs are the
+  // projects' own files — the portal needs no Spanner (and no search runners).
+  const { resolveSqliteRegistryPath } = await import('../registry/sqlite-registry-sync');
+  const sqliteRegistry = resolveSqliteRegistryPath();
+  if (sqliteRegistry) {
+    const { collectSqlitePortalData } = await import('../portal/collect');
+    const collectLocal = () => collectSqlitePortalData({ registryPath: sqliteRegistry, nowMs: Date.now() });
+    if (options.dashboard) {
+      const { startDashboard } = await import('../portal/dashboard');
+      const port = Number.isFinite(options.port) ? (options.port as number) : 7317;
+      let handle;
+      try {
+        handle = await startDashboard({ port, collect: collectLocal });
+      } catch (err) {
+        error(
+          (err as NodeJS.ErrnoException)?.code === 'EADDRINUSE'
+            ? `Port ${port} is already in use — pass --port <n> to serve this one elsewhere.`
+            : `Could not start the dashboard on port ${port}: ${err instanceof Error ? err.message : String(err)}`
+        );
+        process.exitCode = 1;
+        return;
+      }
+      console.log('');
+      success(`SpannerCG status dashboard is live at ${handle.url}`);
+      info('It refreshes on its own every few seconds. Press Ctrl-C to stop.');
+      console.log('');
+      await new Promise<void>((resolve) => {
+        const stop = () => { void handle.close().finally(resolve); };
+        process.on('SIGINT', stop);
+        process.on('SIGTERM', stop);
+      });
+      return;
+    }
+    const localData = await collectLocal();
+    const { renderPortal } = await import('../portal/render');
+    const localOut = typeof options.html === 'string'
+      ? path.resolve(options.html)
+      : path.join(projectPath, 'spannercg-status.html');
+    fs.mkdirSync(path.dirname(localOut), { recursive: true });
+    fs.writeFileSync(localOut, renderPortal(localData));
+    success(`Wrote a status portal for ${localData.repos.length} ${localData.repos.length === 1 ? 'repository' : 'repositories'} to ${localOut}`);
+    info(`Open it in a browser:  file://${localOut}`);
+    return;
+  }
   const { resolveRegistryCoords } = await import('../db/attach-resolver');
   const { fromConnectionProfile, toConnectionProfile } = await import('../db/connection-profile');
   const registryConfig = resolveRegistryCoords();
@@ -1929,6 +2055,26 @@ program
     // configured: it is an ephemeral build scratch (task #25), not a second
     // source of truth. Only when no instance resolves at all (standalone
     // mode) does status fall back to the checkout's local working state.
+    {
+      // sqlite profile: `--repo <name>` reads the local registry; plain
+      // `status` stays the checkout's own status (below).
+      const { resolveSqliteRegistryPath } = await import('../registry/sqlite-registry-sync');
+      const sqliteRegistry = resolveSqliteRegistryPath();
+      if (sqliteRegistry && options.repo) {
+        const { collectSqlitePortalData } = await import('../portal/collect');
+        const { renderRepoDetail, matchRepo } = await import('../portal/text-status');
+        const data = await collectSqlitePortalData({ registryPath: sqliteRegistry, nowMs: Date.now() });
+        const m = matchRepo(data.repos, options.repo);
+        if (!m.ok) {
+          error(m.reason === 'ambiguous'
+            ? `"${options.repo}" matches more than one repo — pass one of: ${m.names.join(', ')}`
+            : `No repo named "${options.repo}" in the local registry.${m.names.length > 0 ? ` Registered repos: ${m.names.join(', ')}` : ''}`);
+          process.exit(1);
+        }
+        console.log(options.json ? JSON.stringify({ scope: 'repo', version: packageJson.version, repo: m.repo }) : renderRepoDetail(m.repo, data));
+        return;
+      }
+    }
     {
       const { resolveRegistryCoords } = await import('../db/attach-resolver');
       const { formatSpannerBackendLabel } = await import('../db/connection-profile');
@@ -2454,6 +2600,34 @@ program
   .option('-j, --json', 'Output as JSON')
   .action(async (options: { json?: boolean }) => {
     try {
+      // sqlite profile (PER-162): list the local registry file; no Spanner.
+      const { resolveSqliteRegistryPath } = await import('../registry/sqlite-registry-sync');
+      const sqliteRegistry = resolveSqliteRegistryPath();
+      if (sqliteRegistry) {
+        const { SqliteRegistryStore } = await import('../registry/sqlite-registry-store');
+        const store = SqliteRegistryStore.openOrCreate(sqliteRegistry);
+        let rows;
+        try { rows = await store.listRepos(); } finally { await store.close(); }
+        const repos = rows.map((r) => ({
+          repoId: r.repo_id, graphDatabase: r.graph_database, rootPath: r.root_path,
+          headSha: r.head_sha, languages: r.languages, updatedAt: r.updated_at,
+        }));
+        if (options.json) {
+          console.log(JSON.stringify(repos, null, 2));
+          return;
+        }
+        if (repos.length === 0) {
+          info(`Registry ${sqliteRegistry} has no indexed repos yet.`);
+          return;
+        }
+        console.log(`Repos in registry ${sqliteRegistry}:\n`);
+        for (const r of repos) {
+          const langs = r.languages && r.languages.length ? ` · ${r.languages.slice(0, 3).join(', ')}` : '';
+          const sha = r.headSha ? ` · ${r.headSha.slice(0, 8)}` : '';
+          console.log(`  ${r.repoId}${sha}${langs}${r.rootPath ? ` · ${r.rootPath}` : ''}`);
+        }
+        return;
+      }
       const router = await buildCliRepoRouter();
       if (!router) {
         error('No shared instance is configured on this machine — run `spannercg setup` (or set SPANNERCG_SPANNER_INSTANCE or SPANNERCG_SPANNER_BACKEND=omni).');

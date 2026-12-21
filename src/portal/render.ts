@@ -935,7 +935,9 @@ export function renderPortal(data: PortalData, opts: { live?: boolean; search?: 
 
   const isOmni = isOmniConfig(inst);
   const instDisplay = isOmni ? formatSpannerBackendLabel(inst) : inst.instance;
-  const instHeaderHtml = isOmni
+  const instHeaderHtml = inst.backend === 'sqlite'
+    ? `<span class="mono">SQLite</span> <span class="muted mono">/ ${esc(inst.registryDatabase)}</span>${edition}`
+    : isOmni
     ? `<span class="mono">${esc(instDisplay)}</span> <span class="muted mono">/ ${esc(inst.registryDatabase)}</span>${edition}${pu}`
     : `${esc(inst.project ?? '—')} <span class="mono">/ ${esc(inst.instance)}</span>
       <span class="muted mono">/ ${esc(inst.registryDatabase)}</span>${edition}${pu}`;

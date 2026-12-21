@@ -16,7 +16,10 @@ import { runSqliteSetup, confirmLeaveSqlite } from '../src/setup/sqlite';
 import { validateSetupFlags, runOmniSetup } from '../src/setup/omni';
 import { runSetup } from '../src/setup/wizard';
 import { runEngineerSetup, ENGINEER_CANCEL } from '../src/setup/engineer';
-import { preflightSpanner } from '../src/db/spanner-preflight';
+import { runInstallerWithOptions } from '../src/installer';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import type { GlobalSpannerConfig } from '../src/setup/global-config';
 
 const CANCEL = Symbol('cancel');
@@ -262,9 +265,86 @@ describe('leaving sqlite from the other setup flows', () => {
   });
 });
 
-describe('preflightSpanner on sqlite', () => {
-  it('needs nothing from Google: ok, no network check', async () => {
-    const r = await preflightSpanner({ backend: 'sqlite', registryPath: '/x/registry.db' } as never);
-    expect(r).toMatchObject({ ok: true, checked: false });
+describe('registry path validation (blocker 3)', () => {
+  const mk = (over: Record<string, unknown> = {}) => {
+    const { p, log } = prompter();
+    const boot: string[] = [];
+    const deps = {
+      prompt: p, readConfig: () => ({}) as GlobalSpannerConfig,
+      writeProfile: () => '/cfg/config.json',
+      bootstrapRegistry: async (x: string) => { boot.push(x); return { repoCount: 0 }; },
+      defaultRegistryPath: () => '/cfg/registry.db',
+      validatePath: (x: string) => { if (!x.startsWith('/')) throw new Error('not absolute: ' + x); return x; },
+      nonInteractive: true,
+      ...over,
+    };
+    return { deps: deps as Parameters<typeof runSqliteSetup>[0], boot, log };
+  };
+
+  it('an invalid saved path falls back to the default and never touches the bad one', async () => {
+    const { deps, boot, log } = mk({ readConfig: () => ({ backend: 'sqlite', registryPath: 'rel/x.db' }) });
+    const r = await runSqliteSetup(deps);
+    expect(r.status).toBe('complete');
+    expect(boot).toEqual(['/cfg/registry.db']);
+    expect(log.join('\n')).toContain('saved registry path is not valid');
   });
+
+  it('--reconfigure goes back to the default even when the saved path is valid', async () => {
+    const { deps, boot } = mk({ readConfig: () => SQLITE_CFG, reconfigure: true });
+    await runSqliteSetup(deps);
+    expect(boot).toEqual(['/cfg/registry.db']);
+  });
+
+  it('an invalid default fails before any file is created or profile written', async () => {
+    let wrote = false;
+    const { deps, boot } = mk({ defaultRegistryPath: () => 'rel.db', writeProfile: () => { wrote = true; return ''; } });
+    const r = await runSqliteSetup(deps);
+    expect(r.status).toBe('bootstrap-failed');
+    expect(boot).toEqual([]);
+    expect(wrote).toBe(false);
+  });
+
+  it('an invalid environment after saving is reported, does not throw, and the agents still get wired', async () => {
+    const agents: boolean[] = [];
+    const { deps, log } = mk({
+      effectiveBackend: () => { throw new Error('Invalid SPANNERCG_SPANNER_BACKEND="x"'); },
+      installAgents: async (u: boolean) => { agents.push(u); },
+    });
+    const r = await runSqliteSetup(deps);
+    expect(r.status).toBe('complete');
+    expect(agents).toEqual([true]);
+    expect(log.join('\n')).toContain('environment of this shell is invalid');
+  });
+});
+
+describe('installer without the Google npm package (blockers 1 and 2)', () => {
+  it('installCli:false never runs npm, writes no allow rule and no hook', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-inst-'));
+    const home = path.join(root, 'home');
+    const bin = path.join(root, 'bin');
+    fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+    fs.mkdirSync(bin, { recursive: true });
+    const marker = path.join(root, 'npm-ran.txt');
+    // A fake npm that records any call.
+    fs.writeFileSync(path.join(bin, 'npm.cmd'), `@echo off\r\necho ran>"${marker}"\r\n`);
+    fs.writeFileSync(path.join(bin, 'npm'), `#!/bin/sh\necho ran > "${marker}"\n`, { mode: 0o755 });
+    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, PATH: process.env.PATH };
+    process.env.HOME = home;
+    process.env.USERPROFILE = home;
+    process.env.PATH = bin + path.delimiter + (process.env.PATH ?? '');
+    try {
+      await runInstallerWithOptions({ yes: true, autoAllow: false, promptHook: false, installCli: false, target: 'claude', location: 'global' });
+      expect(fs.existsSync(marker)).toBe(false);
+      const claudeJson = JSON.parse(fs.readFileSync(path.join(home, '.claude.json'), 'utf8'));
+      expect(claudeJson.mcpServers?.spannercg).toBeTruthy();
+      const settingsPath = path.join(home, '.claude', 'settings.json');
+      const settings = fs.existsSync(settingsPath) ? fs.readFileSync(settingsPath, 'utf8') : '';
+      expect(settings).not.toContain('mcp__spannercg__');
+      expect(settings).not.toContain('UserPromptSubmit');
+      expect(settings).not.toContain('prompt-hook');
+    } finally {
+      for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 30000);
 });

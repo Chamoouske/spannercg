@@ -77,6 +77,24 @@ export interface RunInstallerOptions {
    * autoAllow=true, target=auto. For scripting / CI.
    */
   yes?: boolean;
+  /** Skip every question about adding the Claude Code prompt hook; use this value. */
+  promptHook?: boolean;
+  /**
+   * `false` skips the "npm install -g @google-cloud/spannercg" step. Used by the sqlite
+   * setup: that published package has no sqlite backend, so installing it would
+   * replace or break the CLI the agents are about to launch.
+   */
+  installCli?: boolean;
+}
+
+/** Is `cmd` resolvable on PATH? (`where` on Windows, `command -v` elsewhere) */
+export function isOnPath(cmd: string): boolean {
+  try {
+    execSync(process.platform === 'win32' ? `where ${cmd}` : `command -v ${cmd}`, { stdio: 'ignore', windowsHide: true, timeout: 10_000 });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -109,7 +127,11 @@ export async function runInstallerWithOptions(opts: RunInstallerOptions): Promis
 
   // Step 2: install the spannercg npm package on PATH (always offered;
   // matches existing behavior). Skipped when --yes (assume present).
-  if (!useDefaults) {
+  if (opts.installCli === false) {
+    if (!isOnPath('spannercg')) {
+      clack.log.warn('`spannercg` is not on your PATH: agents cannot launch the MCP server until it is. Link this checkout (`npm link`) or add its bin folder to PATH.');
+    }
+  } else if (!useDefaults) {
     const shouldInstallGlobally = await clack.confirm({
       message: 'Install the spannercg CLI on your PATH? (Required so agents can launch the MCP server)',
       initialValue: true,
@@ -197,7 +219,9 @@ export async function runInstallerWithOptions(opts: RunInstallerOptions): Promis
   // other targets ignore the option. `undefined` (no Claude / not asked) leaves
   // any existing hook untouched.
   let promptHook: boolean | undefined;
-  if (targets.some((t) => t.id === 'claude')) {
+  if (opts.promptHook !== undefined) {
+    promptHook = opts.promptHook;
+  } else if (targets.some((t) => t.id === 'claude')) {
     if (useDefaults) {
       promptHook = true; // --yes → on
     } else {

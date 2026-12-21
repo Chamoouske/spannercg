@@ -71,6 +71,10 @@ export interface SqliteSetupDeps {
   bootstrapRegistry(registryPath: string): Promise<{ repoCount: number }>;
   /** The default registry file for this machine (`registry.db` next to config.json). */
   defaultRegistryPath(): string;
+  /** Validate a registry path (throws on relative, ADS, device, UNC...). Returns the normalized path. */
+  validatePath?(path: string, where: string): string;
+  /** `--reconfigure`: ignore the saved registry path and go back to the default. */
+  reconfigure?: boolean;
   /** Wire the MCP server into the coding agents. `unattended` = no prompts. */
   installAgents?: (unattended: boolean) => Promise<void>;
   /** After writing, the effective profile (env can override the file); used only to warn. */
@@ -94,8 +98,26 @@ export async function runSqliteSetup(deps: SqliteSetupDeps): Promise<SqliteSetup
   prompt.intro('Configure local files (no Google Cloud)');
 
   const existing = deps.readConfig();
-  const registryPath =
-    (existing.backend === 'sqlite' && existing.registryPath) || deps.defaultRegistryPath();
+  const validate = deps.validatePath ?? ((p: string) => p);
+  const fallback = deps.defaultRegistryPath();
+  let registryPath = fallback;
+  const saved = existing.backend === 'sqlite' && !deps.reconfigure ? existing.registryPath : undefined;
+  if (saved) {
+    try {
+      registryPath = validate(saved, 'the saved configuration');
+    } catch (err) {
+      prompt.info(
+        `The saved registry path is not valid (${err instanceof Error ? err.message : String(err)}). Using the default: ${fallback}`
+      );
+    }
+  }
+  try {
+    registryPath = validate(registryPath, 'the registry path');
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    prompt.error(`Cannot use the registry path ${registryPath}: ${message}`);
+    return { status: 'bootstrap-failed', registryPath, message };
+  }
 
   if (existing.backend === 'cloud' || existing.backend === 'omni' || (existing.instance && !existing.backend)) {
     prompt.info(
@@ -121,7 +143,16 @@ export async function runSqliteSetup(deps: SqliteSetupDeps): Promise<SqliteSetup
     `(${repoCount} ${repoCount === 1 ? 'project' : 'projects'}). Saved to ${configPath}.`
   );
 
-  const effective = deps.effectiveBackend?.();
+  let effective: ReturnType<NonNullable<SqliteSetupDeps['effectiveBackend']>> = null;
+  try {
+    effective = deps.effectiveBackend?.() ?? null;
+  } catch (err) {
+    // An invalid environment must not abort after the profile is saved: report it and go on.
+    prompt.error(
+      `The environment of this shell is invalid and would be rejected by spannercg: ${err instanceof Error ? err.message : String(err)}. ` +
+      'The saved setup is fine; fix or unset that variable.'
+    );
+  }
   if (effective && !(effective.backend === 'sqlite' && effective.registryPath === registryPath)) {
     prompt.error(
       'An environment variable (SPANNERCG_SPANNER_BACKEND / SPANNERCG_SQLITE_REGISTRY / SPANNERCG_SPANNER_*) ' +

@@ -88,6 +88,43 @@ M._load = function (req, ...rest) {
     // The MCP server is registered for the agent.
     const claude = JSON.parse(fs.readFileSync(path.join(home, '.claude.json'), 'utf8'));
     expect(claude.mcpServers?.spannercg).toBeTruthy();
+
+    // Only the MCP server: no auto-allow rule, no prompt hook, a PATH warning.
+    const settingsFile = path.join(home, '.claude', 'settings.json');
+    const settings = fs.existsSync(settingsFile) ? fs.readFileSync(settingsFile, 'utf8') : '';
+    expect(settings).not.toContain('mcp__spannercg__');
+    expect(settings).not.toMatch(/UserPromptSubmit|prompt-hook/);
+    expect(out).toMatch(/not on your PATH/);
+  }, 120000);
+
+  it('an invalid registryPath in the saved config does not crash or write outside: default is used', () => {
+    fs.mkdirSync(cfgDir, { recursive: true });
+    fs.writeFileSync(path.join(cfgDir, 'config.json'), JSON.stringify({ backend: 'sqlite', registryPath: 'relative/x.db' }));
+    const r = cli(['setup', '--backend', 'sqlite', '--no-agents']);
+    const out = r.stdout + r.stderr;
+    expect(r.status, out).toBe(0);
+    expect(out).not.toMatch(/Unhandled|TypeError/);
+    expect(fs.existsSync(path.join(root, 'relative'))).toBe(false);
+    expect(readCfg().registryPath).toBe(path.join(cfgDir, 'registry.db'));
+  }, 120000);
+
+  it('an invalid environment after saving is reported without a crash and the agents are still wired', () => {
+    const bad = { ...env, SPANNERCG_SPANNER_BACKEND: 'bogus' };
+    const r = spawnSync(process.execPath, [BIN, 'setup', '--backend', 'sqlite'], { cwd: root, env: bad, encoding: 'utf8', timeout: 90000, stdio: ['ignore', 'pipe', 'pipe'] });
+    const out = r.stdout + r.stderr;
+    expect(r.status, out).toBe(0);
+    expect(out).not.toMatch(/Unhandled/);
+    expect(out).toMatch(/environment of this shell is invalid/);
+    expect(readCfg().backend).toBe('sqlite');
+    expect(fs.existsSync(path.join(home, '.claude.json'))).toBe(true);
+  }, 120000);
+
+  it('status after setup does not say that nothing is configured', () => {
+    expect(cli(['setup', '--backend', 'sqlite', '--no-agents']).status).toBe(0);
+    const proj = path.join(root, 'proj2');
+    fs.mkdirSync(proj, { recursive: true });
+    const r = cli(['status', proj]);
+    expect(r.stdout + r.stderr).not.toMatch(/No shared instance is configured|run `spannercg setup`/);
   }, 120000);
 
   it('is idempotent: a second run keeps the registry and the profile', () => {

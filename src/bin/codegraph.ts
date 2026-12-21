@@ -956,12 +956,14 @@ program
 
     if (mode === 'sqlite') {
       const { runSqliteSetup } = await import('../setup/sqlite');
-      const { defaultSqlitePaths, resolveConnectionProfile } = await import('../db/connection-profile');
+      const { defaultSqlitePaths, resolveConnectionProfile, validateSqliteRegistryPath } = await import('../db/connection-profile');
       const sqliteResult = await runSqliteSetup({
         prompt,
         readConfig: () => readGlobalConfig(),
         writeProfile: (profile) => writeConnectionProfile(profile),
         defaultRegistryPath: () => defaultSqlitePaths().registryPath,
+        validatePath: (p, where) => validateSqliteRegistryPath(p, where),
+        reconfigure: opts.reconfigure,
         bootstrapRegistry: async (registryPath) => {
           const { SqliteRegistryStore } = await import('../registry/sqlite-registry-store');
           const store = await SqliteRegistryStore.openOrCreate(registryPath);
@@ -972,9 +974,11 @@ program
           }
         },
         installAgents: opts.agents === false ? undefined : async (unattended) => {
-          const { runInstaller, runInstallerWithOptions } = await import('../installer');
-          if (unattended) await runInstallerWithOptions({ yes: true });
-          else await runInstaller();
+          const { runInstallerWithOptions } = await import('../installer');
+          // Wire only the MCP server: no auto-allow rules and no prompt hook unless the
+          // person says yes (interactive), and never `npm install -g` of the Google package.
+          if (unattended) await runInstallerWithOptions({ yes: true, autoAllow: false, promptHook: false, installCli: false });
+          else await runInstallerWithOptions({ installCli: false });
         },
         effectiveBackend: () => {
           const r = resolveConnectionProfile();
@@ -2192,7 +2196,11 @@ program
         console.log(renderInstanceStatus(data, { localNote, exampleRepo }));
         return;
       }
-      if (!options.json) {
+      let onSqlite = false;
+      try {
+        onSqlite = (await import('../db/connection-profile')).resolveConnectionProfile()?.profile.backend === 'sqlite';
+      } catch { /* a bad profile is reported by the commands that need it */ }
+      if (!options.json && !onSqlite) {
         info('No shared instance is configured on this machine — run `spannercg setup` to connect to your team\'s code knowledge. Showing this checkout\'s local working state.');
       }
     }

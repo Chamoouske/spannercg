@@ -369,10 +369,10 @@ Project graphs and your machine configuration are left untouched. To remove the 
 
 ### Run on local files, without Google Cloud
 
-No `gcloud`, no Docker, no credentials. One command creates the machine's registry file, saves the profile and wires the MCP server into your coding agents:
+No `gcloud`, no Docker, no credentials. One command creates the machine's registry file, saves the profile and adds the MCP server to your coding agents. It adds only the server: no auto-allow permission rules and no prompt hook (`spannercg install` offers those), and it never runs `npm install -g`. If `spannercg` is not on your PATH it tells you, since agents need it there to launch the server. A saved registry path that is not valid is replaced by the default; `--reconfigure` goes back to the default on purpose:
 
 ```bash
-spannercg setup --backend sqlite     # add --no-agents to skip the agent wiring
+spannercg setup --backend sqlite     # --no-agents skips the agent wiring
 cd <your-project> && spannercg index
 ```
 

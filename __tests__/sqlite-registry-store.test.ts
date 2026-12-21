@@ -49,7 +49,7 @@ describe('SqliteRegistryStore', () => {
     expect(fs.existsSync(file)).toBe(true);
     await store.ensureRepo('o/a', { graphDatabase: '/g/a.db', rootPath: '/p/a', languages: ['ts', 'py'] });
     await store.close();
-    store = SqliteRegistryStore.open(file);
+    store = SqliteRegistryStore.openOrCreate(file);
     expect((await store.getRepo('o/a'))?.graph_database).toBe('/g/a.db');
   });
 
@@ -230,7 +230,7 @@ describe('SqliteRegistryStore', () => {
     });
 
     it('the epoch fence holds across two connections to the same file (two processes)', async () => {
-      const other = SqliteRegistryStore.open(file);
+      const other = SqliteRegistryStore.openOrCreate(file);
       try {
         const c1 = await claim('j1');
         if (!c1.claimed) throw new Error();

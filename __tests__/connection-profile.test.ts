@@ -670,6 +670,30 @@ describe('sqlite backend profile', () => {
         expect(seen[seen.length - 1]).toBe(existing);
       });
 
+      it('refuses a dangling link (target does not resolve) instead of walking up to the parent', () => {
+        const target = path.join(configHome, 'offline-share', 'registry.db');
+        const calls: string[] = [];
+        expect(() => assertSqlitePathResolvesLocally(target, {
+          realpath: (p) => { calls.push(p); throw new Error('ENOENT'); },
+          lstat: (p) => (p === path.join(configHome, 'offline-share') ? {} : null),
+        })).toThrow(/does not resolve/);
+        // a plain missing path (no entry at all) still walks up and passes
+        expect(() => assertSqlitePathResolvesLocally(target, {
+          realpath: (p) => { if (p === configHome) return configHome; throw new Error('ENOENT'); },
+          lstat: () => null,
+        })).not.toThrow();
+      });
+
+      it('refuses a REAL dangling link when the OS lets us create one', () => {
+        const link = path.join(configHome, 'dangling');
+        try {
+          fs.symlinkSync(path.join(configHome, 'nowhere-at-all'), link, 'junction');
+        } catch {
+          return; // no privilege to create links here: the injected cases above cover the logic
+        }
+        expect(() => assertSqlitePathResolvesLocally(path.join(link, 'registry.db'))).toThrow(SpannerConfigError);
+      });
+
       it('rejects a path that exists but is not a regular file', () => {
         expect(() => assertSqlitePathResolvesLocally(configHome)).toThrow(/not a regular file/);
         expect(() => assertSqlitePathResolvesLocally(path.join(configHome, 'x.db'), { stat: () => ({ isFile: () => false }) })).toThrow(SpannerConfigError);

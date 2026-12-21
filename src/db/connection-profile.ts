@@ -699,14 +699,26 @@ export function assertSqlitePathResolvesLocally(
   deps: {
     realpath?: (p: string) => string;
     stat?: (p: string) => { isFile(): boolean } | null;
+    /** Does the item exist as a link/entry itself, even when its target does not resolve? */
+    lstat?: (p: string) => unknown | null;
   } = {}
 ): void {
   const realpath = deps.realpath ?? ((p: string) => fs.realpathSync.native(p));
   const stat = deps.stat ?? ((p: string) => { try { return fs.statSync(p); } catch { return null; } });
+  const lstat = deps.lstat ?? ((p: string) => { try { return fs.lstatSync(p); } catch { return null; } });
   let probe = path.resolve(filePath);
   let resolved: string | null = null;
   for (;;) {
-    try { resolved = realpath(probe); break; } catch { /* does not exist yet: try the parent */ }
+    try { resolved = realpath(probe); break; } catch {
+      // realpath fails for a path that does not exist yet (fine: try the parent)
+      // AND for a dangling link, e.g. one to an offline UNC share. An entry that
+      // exists but does not resolve is the second case: refuse it.
+      if (lstat(probe)) {
+        throw new SpannerConfigError(
+          `SQLite path "${filePath}" goes through "${probe}", a link that does not resolve (a network share that is offline, or a missing target): refusing it.`
+        );
+      }
+    }
     const parent = path.dirname(probe);
     if (parent === probe) break;
     probe = parent;

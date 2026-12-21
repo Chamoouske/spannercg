@@ -60,6 +60,24 @@ const PENDING_RECEIPT = '__pending__';
  *  per-file atomic unit (each file is still all-or-nothing). */
 const FILES_PER_TX = 100;
 
+/** SQLite `application_id` stamped on registry files ('SPCG'). */
+const REGISTRY_APPLICATION_ID = 0x53504347;
+
+export class RegistryFileError extends Error {}
+
+function checkIsRegistryFile(registryPath: string, db: SqliteDatabase): void {
+  const appId = Number(db.pragma('application_id', { simple: true }) ?? 0);
+  if (appId === REGISTRY_APPLICATION_ID) return;
+  const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((t) => t.name);
+  if (tables.length === 0) return; // new, empty file
+  // Registries written before the stamp existed: same tables, no id yet.
+  if (appId === 0 && tables.includes('repos') && tables.includes('index_jobs') && tables.includes('registry_files')) return;
+  throw new RegistryFileError(
+    `${registryPath} is a SQLite file that is not a SpannerCG registry (it was left untouched). ` +
+    'Point SPANNERCG_SQLITE_REGISTRY at another path, or move that file away.'
+  );
+}
+
 export function getSqliteRegistrySchemaSql(): string {
   return fs.readFileSync(path.join(__dirname, 'schema.registry.sqlite.sql'), 'utf8');
 }
@@ -79,15 +97,26 @@ export class SqliteRegistryStore {
     assertSqlitePathResolvesLocally(registryPath);
     fs.mkdirSync(path.dirname(registryPath), { recursive: true });
     const { db } = createDatabase(registryPath);
-    db.pragma('busy_timeout = 5000'); // first: see src/db/index.ts
-    db.pragma('journal_mode = WAL');
-    db.pragma('synchronous = NORMAL');
-    db.pragma('foreign_keys = ON');
-    db.exec(getSqliteRegistrySchemaSql());
+    try {
+      db.pragma('busy_timeout = 5000'); // first: see src/db/index.ts
+      // Validate BEFORE any write (WAL switches the file's header): a SQLite
+      // file that belongs to another program must stay untouched.
+      checkIsRegistryFile(registryPath, db);
+      db.pragma('journal_mode = WAL');
+      db.pragma('synchronous = NORMAL');
+      db.pragma('foreign_keys = ON');
+      db.exec(getSqliteRegistrySchemaSql());
+      db.pragma(`application_id = ${REGISTRY_APPLICATION_ID}`);
+    } catch (err) {
+      try { db.close(); } catch { /* ignore */ }
+      if (err instanceof RegistryFileError) throw err;
+      throw new RegistryFileError(
+        `The registry file ${registryPath} cannot be read as a SpannerCG registry (${err instanceof Error ? err.message : String(err)}). ` +
+        'If it is damaged, delete it and run `spannercg index` in each project to rebuild it.'
+      );
+    }
     return new SqliteRegistryStore(registryPath, db);
   }
-  static open(registryPath: string): SqliteRegistryStore { return SqliteRegistryStore.openOrCreate(registryPath); }
-  static create(registryPath: string): SqliteRegistryStore { return SqliteRegistryStore.openOrCreate(registryPath); }
 
   async close(): Promise<void> {
     if (this.db.open) this.db.close();
@@ -138,6 +167,23 @@ export class SqliteRegistryStore {
            default_branch = COALESCE(?, default_branch),
            updated_at = ? WHERE repo_id = ?`
       ).run(info.graphDatabase, info.rootPath ?? null, langs, info.gitRemote ?? null, info.defaultBranch ?? null, nowIso(), repoId);
+    });
+  }
+
+  /** Create the repos row only when it is missing; an existing repo is never
+   *  touched (a job that is refused must not have changed the repo). */
+  async createRepoIfMissing(
+    repoId: string,
+    info: { graphDatabase: string; gitRemote?: string; defaultBranch?: string; rootPath?: string; languages?: string[] }
+  ): Promise<boolean> {
+    return this.tx(() => {
+      if (this.db.prepare('SELECT 1 AS x FROM repos WHERE repo_id = ?').get(repoId)) return false;
+      this.db.prepare(
+        `INSERT INTO repos (repo_id, git_remote, default_branch, graph_database, root_path, languages, writer_epoch, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?)`
+      ).run(repoId, info.gitRemote ?? null, info.defaultBranch ?? null, info.graphDatabase, info.rootPath ?? null,
+        info.languages ? JSON.stringify(info.languages) : null, nowIso());
+      return true;
     });
   }
 

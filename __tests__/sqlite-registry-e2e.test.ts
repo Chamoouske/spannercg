@@ -238,6 +238,41 @@ M._load = function (req, ...rest) {
     expect(reposJson().map((r) => r.repoId).sort()).toEqual(['proj-a', 'proj-b']);
   }, 180000);
 
+  it('two folders with the same name, and a moved folder, keep separate registry entries', () => {
+    const x = path.join(root, 'x', 'app');
+    const y = path.join(root, 'y', 'app');
+    write(x, 'src/a.ts', 'export const a = 1;\n');
+    write(y, 'src/b.ts', 'export const b = 2;\n');
+    expect(index(x).status).toBe(0);
+    expect(index(y).status).toBe(0);
+    const repos = reposJson();
+    expect(repos.length).toBe(2);
+    expect(repos.map((r) => r.repoId).sort()[0]).toBe('app');
+    expect(repos.map((r) => path.resolve(r.rootPath!)).sort()).toEqual([path.resolve(x), path.resolve(y)].sort());
+    expect(regRows('SELECT COUNT(*) AS n FROM registry_files')[0]!.n).toBe(2); // neither wiped the other's receipts
+
+    // move x: old folder gone -> same project, same repo, new folder
+    const moved = path.join(root, 'z', 'app');
+    fs.mkdirSync(path.dirname(moved), { recursive: true });
+    fs.renameSync(x, moved);
+    expect(index(moved).status).toBe(0);
+    const after = reposJson();
+    expect(after.length).toBe(2); // the moved project reused its repo, it did not add one
+    expect(path.resolve(after.find((r) => r.repoId === 'app')!.rootPath!)).toBe(path.resolve(moved));
+    expect(regRows('SELECT COUNT(*) AS n FROM registry_files')[0]!.n).toBe(2);
+  }, 180000);
+
+  it('a damaged registry file is reported with its path and the way out, not as an unhandled error', () => {
+    expect(index(projA).status).toBe(0);
+    fs.writeFileSync(registry, 'not a database '.repeat(500));
+    for (const args of [['status', '--html', path.join(root, 'p.html')], ['repos'], ['status', '--repo', 'proj-a']]) {
+      const r = cli(args);
+      expect(r.status, args.join(' ')).toBe(1);
+      expect(r.stdout + r.stderr).toMatch(/delete it and run/);
+      expect(r.stdout + r.stderr).not.toMatch(/Unhandled|at .*\.js:\d+/);
+    }
+  }, 120000);
+
   it('a registry path through a Windows alternate data stream is refused before anything is written', () => {
     if (process.platform !== 'win32') return;
     env.SPANNERCG_SQLITE_REGISTRY = registry + ':stream';

@@ -2043,7 +2043,12 @@ program
     // Instance-level status portal (all repos on the shared Spanner instance),
     // distinct from the text views below.
     if (options.html !== undefined || options.dashboard) {
-      await runStatusPortal(projectPath, options);
+      try {
+        await runStatusPortal(projectPath, options);
+      } catch (err) {
+        error(`status failed: ${err instanceof Error ? err.message : String(err)}`);
+        process.exitCode = 1;
+      }
       return;
     }
 
@@ -2063,7 +2068,13 @@ program
       if (sqliteRegistry && options.repo) {
         const { collectSqlitePortalData } = await import('../portal/collect');
         const { renderRepoDetail, matchRepo } = await import('../portal/text-status');
-        const data = await collectSqlitePortalData({ registryPath: sqliteRegistry, nowMs: Date.now() });
+        let data;
+        try {
+          data = await collectSqlitePortalData({ registryPath: sqliteRegistry, nowMs: Date.now() });
+        } catch (err) {
+          error(err instanceof Error ? err.message : String(err));
+          process.exit(1);
+        }
         const m = matchRepo(data.repos, options.repo);
         if (!m.ok) {
           error(m.reason === 'ambiguous'

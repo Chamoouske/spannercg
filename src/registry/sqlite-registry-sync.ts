@@ -13,7 +13,9 @@
  * push (claim → PUSH_REGISTRY → symbol catalog → commit point), minus the
  * Spanner graph push (the graph already IS the project's local file).
  */
+import * as fs from 'fs';
 import * as path from 'path';
+import { createHash } from 'crypto';
 import { resolveConnectionProfile } from '../db/connection-profile';
 import { gitOriginSlug, readCommittedRepoId } from '../db/attach-resolver';
 import { gitHead } from '../db/spanner-push';
@@ -29,21 +31,60 @@ export function resolveSqliteRegistryPath(env: NodeJS.ProcessEnv = process.env):
   return resolved && resolved.profile.backend === 'sqlite' ? resolved.profile.registryPath : null;
 }
 
-/** repoId for a project: env pin, committed repoId, git origin slug, else the
- *  (sanitized) folder name. An already-registered folder keeps its repoId. */
+/** A repoId is printed in terminals and used as a key: no control characters,
+ *  bounded length. Throws on a bad one (committed or env-pinned). */
+export function validateRepoId(id: string, where: string): string {
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(id) || id.length > 200) {
+    throw new Error(`Invalid repoId from ${where}: control characters and ids over 200 characters are not allowed.`);
+  }
+  return id;
+}
+
+function rootKey(p: string): string {
+  const n = path.resolve(p);
+  return process.platform === 'win32' ? n.toLowerCase() : n;
+}
+
+function shortPathHash(p: string): string {
+  return createHash('sha1').update(rootKey(p)).digest('hex').slice(0, 8);
+}
+
+/**
+ * repoId for a project. THE FOLDER IS THE IDENTITY:
+ *  1. `SPANNERCG_REGISTRY_REPO_ID` (explicit, always wins);
+ *  2. the repo already registered for this folder;
+ *  3. else a candidate: committed repoId, git origin slug, folder name. If the
+ *     candidate already belongs to ANOTHER folder that still exists, the id gets
+ *     a short hash of this folder's path (`<id>-<hash>`), so two projects never
+ *     overwrite each other. If the other folder is gone, the project moved and
+ *     keeps the id.
+ */
 export async function deriveSqliteRepoId(
   store: SqliteRegistryStore,
   projectRoot: string,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<string> {
-  const pinned = env.SPANNERCG_REGISTRY_REPO_ID?.trim() || readCommittedRepoId(projectRoot);
-  if (pinned) return pinned;
+  const pinned = env.SPANNERCG_REGISTRY_REPO_ID?.trim();
+  if (pinned) return validateRepoId(pinned, 'SPANNERCG_REGISTRY_REPO_ID');
   const known = await store.findRepoByRoot(projectRoot);
   if (known) return known.repo_id;
-  const slug = gitOriginSlug(projectRoot);
-  if (slug) return slug;
-  const base = path.basename(path.resolve(projectRoot)).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
-  return base || 'project';
+
+  const committed = readCommittedRepoId(projectRoot);
+  let candidate: string;
+  if (committed) candidate = validateRepoId(committed, 'spannercg.json');
+  else {
+    const slug = gitOriginSlug(projectRoot);
+    if (slug && !/[\u0000-\u001f\u007f-\u009f]/.test(slug)) candidate = slug;
+    else {
+      candidate = path.basename(path.resolve(projectRoot)).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
+    }
+  }
+  const owner = await store.getRepo(candidate);
+  if (owner && owner.root_path && rootKey(owner.root_path) !== rootKey(projectRoot) && fs.existsSync(owner.root_path)) {
+    return `${candidate}-${shortPathHash(projectRoot)}`;
+  }
+  return candidate;
 }
 
 export interface SqliteRecordResult {
@@ -68,12 +109,15 @@ export async function recordProjectInSqliteRegistry(opts: {
   try {
     const repoId = await deriveSqliteRepoId(store, projectRoot);
     const sha = gitHead(projectRoot);
-    await store.ensureRepo(repoId, {
+    const info = {
       graphDatabase,
       rootPath: path.resolve(projectRoot),
       languages,
       gitRemote: gitOriginSlug(projectRoot) ?? undefined,
-    });
+    };
+    // Before the claim only a MISSING row is created; an existing repo is not
+    // touched until this job holds the writer slot (a refused job changes nothing).
+    await store.createRepoIfMissing(repoId, info);
     const ledger = new SqliteJobLedger(store);
     const jobId = newJobId();
     const claim = await ledger.claim({ repoId, jobId, kind, targetSha: sha, artifactCarried: false });
@@ -81,6 +125,7 @@ export async function recordProjectInSqliteRegistry(opts: {
       throw new Error(`another indexing run is active on "${repoId}" (${claim.reason}) — wait for it to finish`);
     }
     const handle = claim.handle;
+    await store.ensureRepo(repoId, info); // claimed: folder, graph, languages may move now
     const beat = new HeartbeatRunner(ledger, handle);
     beat.start();
     try {

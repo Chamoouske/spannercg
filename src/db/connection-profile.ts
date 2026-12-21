@@ -81,8 +81,17 @@ function validateSqlitePath(label: string, value: string, where: string): string
   if (v.includes('\0')) {
     throw new SpannerConfigError(`Invalid SQLite ${label} in ${where}: path contains a NUL byte.`);
   }
+  // Network (UNC) and device namespaces: opening them can leak credentials or hit devices.
+  if (/^[\\/]{2}/.test(v)) {
+    throw new SpannerConfigError(
+      `Invalid SQLite ${label} "${v}" in ${where}: network (UNC) and device paths are not allowed; use a local drive path.`
+    );
+  }
   if (!path.isAbsolute(v)) {
     throw new SpannerConfigError(`Invalid SQLite ${label} "${v}" in ${where}: use an absolute path.`);
+  }
+  if (process.platform === 'win32' && /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(path.basename(v))) {
+    throw new SpannerConfigError(`Invalid SQLite ${label} "${v}" in ${where}: reserved device name.`);
   }
   return path.normalize(v);
 }
@@ -690,4 +699,51 @@ export function parsePushWorkerProfile(raw: string | undefined): SpannerConnecti
     graphPath: typeof obj.graphPath === 'string' ? obj.graphPath : undefined,
     registryPath: typeof obj.registryPath === 'string' ? obj.registryPath : undefined,
   });
+}
+
+let sqliteGraphCache: { key: string; value: string | null } | null = null;
+
+/**
+ * The SQLite graph file when the effective connection profile is `sqlite`,
+ * else null (no config, or a cloud/omni profile). Cheap enough to call on hot
+ * paths: it only looks at the environment and the config file's mtime/size,
+ * and validates (throwing `SpannerConfigError`) only when sqlite is the
+ * selected backend — a broken cloud/omni config is never this function's error.
+ */
+export function resolveSqliteGraphPath(env: NodeJS.ProcessEnv = process.env): string | null {
+  const layer1 = [
+    env.SPANNERCG_SPANNER_BACKEND, env.SPANNERCG_SPANNER_ENDPOINT, env.SPANNERCG_SPANNER_PROJECT,
+    env.SPANNERCG_SPANNER_INSTANCE, env.SPANNERCG_SQLITE_GRAPH, env.SPANNERCG_SQLITE_REGISTRY,
+  ].map((v) => v?.trim() ?? '');
+  const cfgPath = globalConfigPath(env);
+  let fileStamp = '';
+  let selected: boolean;
+  if (layer1.some(Boolean)) {
+    selected = layer1[0] === 'sqlite';
+  } else {
+    try {
+      const st = fs.statSync(cfgPath);
+      fileStamp = `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return null;
+    }
+    selected = false;
+  }
+  const key = [cfgPath, fileStamp, ...layer1, env.SPANNERCG_REGISTRY_DATABASE ?? ''].join('\0');
+  if (sqliteGraphCache?.key === key) return sqliteGraphCache.value;
+  if (!layer1.some(Boolean)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { backend?: unknown };
+      selected = typeof parsed?.backend === 'string' && parsed.backend.trim() === 'sqlite';
+    } catch {
+      selected = false;
+    }
+  }
+  let value: string | null = null;
+  if (selected) {
+    const profile = resolveConnectionProfile(env)?.profile;
+    value = profile?.backend === 'sqlite' ? profile.graphPath : null;
+  }
+  sqliteGraphCache = { key, value };
+  return value;
 }

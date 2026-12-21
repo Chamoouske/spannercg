@@ -22,6 +22,7 @@ import {
   serializePushWorkerProfile,
   parsePushWorkerProfile,
   defaultSqlitePaths,
+  resolveSqliteGraphPath,
 } from '../src/db/connection-profile';
 import { globalConfigDir, writeGlobalConfig, writeConnectionProfile, readGlobalConfig } from '../src/setup/global-config';
 import { runEngineerSetup, type EngineerPrompter } from '../src/setup/engineer';
@@ -619,6 +620,59 @@ describe('sqlite backend profile', () => {
       const profile = { backend: 'sqlite' as const, graphPath: graph(), registryPath: registry() };
       expect(parsePushWorkerProfile(serializePushWorkerProfile(profile))).toEqual(profile);
       expect(() => parsePushWorkerProfile(JSON.stringify({ backend: 'x' }))).toThrow(/"cloud", "omni" or "sqlite"/);
+    });
+  });
+
+  describe('PER-161: path hardening and graph path lookup', () => {
+    it('rejects UNC and device paths for the graph and registry files', () => {
+      const base = { SPANNERCG_SPANNER_BACKEND: 'sqlite' };
+      for (const bad of ['\\\\server\\share\\g.db', '\\\\?\\C:\\g.db', '\\\\.\\nul', '//server/share/g.db']) {
+        expect(() => resolveConnectionProfile(makeEnv({ ...base, SPANNERCG_SQLITE_GRAPH: bad }))).toThrow(SpannerConfigError);
+        expect(() => resolveConnectionProfile(makeEnv({ ...base, SPANNERCG_SQLITE_REGISTRY: bad }))).toThrow(SpannerConfigError);
+      }
+    });
+
+    it.runIf(process.platform === 'win32')('rejects reserved Windows device names', () => {
+      const base = { SPANNERCG_SPANNER_BACKEND: 'sqlite' };
+      for (const name of ['nul', 'CON', 'com1.db', 'lpt9']) {
+        expect(() => resolveConnectionProfile(makeEnv({ ...base, SPANNERCG_SQLITE_GRAPH: path.join(configHome, name) }))).toThrow(SpannerConfigError);
+      }
+    });
+
+    it('resolveSqliteGraphPath is the graph file for sqlite and null otherwise', () => {
+      expect(resolveSqliteGraphPath(makeEnv({ SPANNERCG_SPANNER_BACKEND: 'sqlite', SPANNERCG_SQLITE_GRAPH: graph() }))).toBe(graph());
+      expect(resolveSqliteGraphPath(makeEnv({ SPANNERCG_SPANNER_BACKEND: 'cloud', SPANNERCG_SPANNER_INSTANCE: 'i1' }))).toBeNull();
+      expect(resolveSqliteGraphPath(makeEnv())).toBeNull();
+    });
+
+    it('resolveSqliteGraphPath follows config.json and its changes', () => {
+      const env = makeEnv();
+      writeGlobalConfig({ backend: 'sqlite', graphPath: graph() }, env);
+      expect(resolveSqliteGraphPath(env)).toBe(graph());
+      writeGlobalConfig({ backend: 'cloud', project: 'p', instance: 'i1', database: 'd' } as any, env);
+      expect(resolveSqliteGraphPath(env)).toBeNull();
+    });
+
+    it('a broken cloud config never makes resolveSqliteGraphPath throw', () => {
+      const env = makeEnv();
+      fs.mkdirSync(globalConfigDir(env), { recursive: true });
+      fs.writeFileSync(path.join(globalConfigDir(env), 'config.json'), '{ not json');
+      expect(resolveSqliteGraphPath(env)).toBeNull();
+    });
+
+    it('a sqlite profile hides itself from the Spanner coordinate resolvers', async () => {
+      const { resolveRegistryCoords } = await import('../src/db/attach-resolver');
+      const { envSpannerBackendConfig } = await import('../src/db/spanner-config');
+      const saved = { ...process.env };
+      try {
+        process.env.SPANNERCG_SPANNER_BACKEND = 'sqlite';
+        process.env.SPANNERCG_SQLITE_GRAPH = graph();
+        expect(envSpannerBackendConfig()).toBeNull();
+        expect(await resolveRegistryCoords()).toBeNull();
+      } finally {
+        for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+        Object.assign(process.env, saved);
+      }
     });
   });
 });

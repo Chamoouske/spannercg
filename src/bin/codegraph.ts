@@ -1925,7 +1925,13 @@ program
     {
       const { resolveRegistryCoords } = await import('../db/attach-resolver');
       const { formatSpannerBackendLabel } = await import('../db/connection-profile');
-      const coords = resolveRegistryCoords();
+      let coords: ReturnType<typeof resolveRegistryCoords>;
+      try {
+        coords = resolveRegistryCoords();
+      } catch (err) {
+        error(err instanceof Error ? err.message : String(err));
+        process.exit(1);
+      }
       if (!coords && options.repo) {
         error('No shared instance is configured — `--repo` reads from the shared instance. Run `spannercg setup` once (or set SPANNERCG_SPANNER_INSTANCE or SPANNERCG_SPANNER_BACKEND=omni).');
         process.exit(1);

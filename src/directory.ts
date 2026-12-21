@@ -17,6 +17,7 @@ import * as os from 'os';
 import * as path from 'path';
 // Import-light (fs + the machine config reader) — safe in this low-level module.
 import { hasAttachIdentity } from './db/attach-resolver';
+import { resolveSqliteGraphPath } from './db/connection-profile';
 
 /** The default per-project data directory name. */
 const DEFAULT_SPANNERCG_DIR = '.spannercg';
@@ -143,6 +144,17 @@ export function getCodeGraphDir(projectRoot: string): string {
   return path.join(projectRoot, codeGraphDirName());
 }
 
+/** Written in `.spannercg/` by the project that owns the shared sqlite graph. */
+export const SQLITE_OWNER_MARKER = 'sqlite-graph';
+
+/**
+ * Where the graph database lives: the `sqlite` connection profile's
+ * `graphPath` when one is configured, else `<project>/.spannercg/spannercg.db`.
+ */
+export function getGraphDatabasePath(projectRoot: string): string {
+  return resolveSqliteGraphPath() ?? path.join(getCodeGraphDir(projectRoot), 'spannercg.db');
+}
+
 /**
  * Check if a project has been initialized with SpannerCG
  * Requires both .spannercg/ directory AND spannercg.db to exist
@@ -153,8 +165,12 @@ export function isInitialized(projectRoot: string): boolean {
     return false;
   }
   // Must have spannercg.db, not just .spannercg folder
-  const dbPath = path.join(codegraphDir, 'spannercg.db');
-  return fs.existsSync(dbPath);
+  const graphPath = getGraphDatabasePath(projectRoot);
+  if (!fs.existsSync(graphPath)) return false;
+  // A sqlite graph is shared and lives outside `.spannercg/`, and `.spannercg/`
+  // also exists as a global state dir (daemons, update check): only a project
+  // that claimed the graph (see CodeGraph.guardSqliteOwner) counts as initialized.
+  return !resolveSqliteGraphPath() || fs.existsSync(path.join(codegraphDir, SQLITE_OWNER_MARKER));
 }
 
 /**
@@ -720,11 +736,12 @@ function ensureGitignore(gitignorePath: string): boolean {
  */
 export function createDirectory(projectRoot: string): void {
   const codegraphDir = getCodeGraphDir(projectRoot);
-  const dbPath = path.join(codegraphDir, 'spannercg.db');
+  const dbPath = getGraphDatabasePath(projectRoot);
 
   // Only throw if SpannerCG is actually initialized (db exists)
-  // .spannercg/ folder alone is fine
-  if (fs.existsSync(dbPath)) {
+  // .spannercg/ folder alone is fine. With a sqlite profile the graph file is
+  // shared and survives; which project owns it is checked when it is opened.
+  if (!resolveSqliteGraphPath() && fs.existsSync(dbPath)) {
     throw new Error(`SpannerCG already initialized in ${projectRoot}`);
   }
 

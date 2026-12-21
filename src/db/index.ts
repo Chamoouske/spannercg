@@ -17,7 +17,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { SchemaVersion } from '../types';
 import { runMigrations, getCurrentVersion, CURRENT_SCHEMA_VERSION } from './migrations';
-import { getCodeGraphDir } from '../directory';
+import { getGraphDatabasePath } from '../directory';
 
 export { SqliteDatabase, SqliteBackend } from './sqlite-adapter';
 
@@ -843,7 +843,7 @@ const WAL_SIDECAR_SUFFIXES = ['-wal', '-shm'] as const;
  * Get the default database path for a project
  */
 export function getDatabasePath(projectRoot: string): string {
-  return path.join(getCodeGraphDir(projectRoot), DATABASE_FILENAME);
+  return getGraphDatabasePath(projectRoot);
 }
 
 /**

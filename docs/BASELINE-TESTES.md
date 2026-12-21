@@ -7,7 +7,7 @@ Medição do fork `Chamoouske/spannercg` sem emulador Spanner Omni e sem credenc
 | Item | Valor |
 |---|---|
 | Data | 2026-12-21 |
-| Commit | `main` do fork (clone limpo) |
+| Commit | `b4f3013` (`main` do fork, clone limpo) |
 | Node | v26.3.1 (npm 12.2.0) |
 | SO | Windows 11 (Git Bash), `core.autocrlf=true` |
 | Variáveis `SPANNER*`/`GOOGLE*` | nenhuma definida |
@@ -31,15 +31,28 @@ Os 62 testes que falham só em A (11 arquivos) dependem do `dist/` ausente. Nas 
 
 ## Categorias (medição B)
 
+227 arquivos = 171 passam + 22 `*-omni`/`cloud-smoke` ignorados por inteiro + 22 outros ignorados por inteiro + 12 com falha.
+
 | Categoria | Arquivos | Testes |
 |---|---|---|
-| 1. Passa | 171 com testes passando (161 sem ignorados, 10 com alguns) + 23 totalmente ignorados por kernel/plataforma | 2847 |
-| 2. Depende do Spanner/Omni | 22 arquivos `*-omni.test.ts`/`cloud-smoke` (21 ignorados por inteiro) + 2 falhas | 99 ignorados + 2 falhas |
-| 3. Falha por outro motivo | 10 arquivos | 30 falhas |
+| 1. Passa | 171 (161 sem ignorados, 10 com alguns) | 2847 passam |
+| 2. Depende do Spanner/Omni | 22 `*-omni`/`cloud-smoke` + `spanner-store`, `spanner-attach`, `spanner-preflight` + 1 falha | 125 ignorados + 1 falha |
+| 3. Ignorado por kernel ou plataforma | 22 totalmente ignorados (2 deles de Spanner, contados na categoria 2) + trechos de arquivos parciais | 170 (kernel) + 32 (plataforma) ignorados |
+| 4. Falha por outro motivo | 11 | 31 falhas |
+
+Os 327 testes ignorados fecham assim (análise do TL, reexecução dos arquivos em dúvida):
+
+| Motivo | Testes | Onde |
+|---|---|---|
+| Spanner/Omni/cloud | 125 | 99 dos `*-omni`/`cloud-smoke` + `spanner-store` 17, `spanner-attach` 6, `spanner-preflight` 3 |
+| Kernel nativo não compilado | 170 | 14 `kernel-*` (145), `c-fnptr-kernel-sweep` 2, `strip-cstyle-differential` 23 |
+| Plataforma (`process.platform`) | 32 | `terraform-sync-runner` 7, `proxy-connect` 3, `mcp-startup-orphan` 2, `index-orphan-watchdog` 1, `mcp-ppid-watchdog` 1 e 18 dos arquivos parciais |
+
+`spanner-store` é a paridade com `SqliteStore` e fica sem cobertura até haver Omni; é relevante para a Fase 1.
 
 ### 1. Passa
 
-`omni-setup.test.ts` (14 testes) passa sem Omni: só valida o setup. Lista completa dos arquivos que passam sem nenhum teste ignorado:
+`omni-setup.test.ts` (14 testes) passa sem Omni: só valida o setup. Arquivos que passam sem nenhum teste ignorado:
 
 - `adaptive-explore-sizing.test.ts`
 - `android-res-exclusion.test.ts`
@@ -202,11 +215,12 @@ Os 62 testes que falham só em A (11 arquivos) dependem do `dist/` ausente. Nas 
 - `integration/full-pipeline.test.ts`
 - `integration/lru-cache.test.ts`
 - `integration/mcp-input-limits.test.ts`
-Passam com alguns testes ignorados (ok / ignorados): `daemon-bind-failure` (3/1), `daemon-socket-fallback` (8/6), `db-reopen-on-replace` (2/4), `installer-targets` (165/2), `mcp-unindexed` (7/1), `resolver-pool-sizing` (9/1), `security` (46/2), `spanner-preflight` (5/3), `strip-cstyle-differential` (46/23), `unsafe-index-root` (4/1).
+
+Passam com alguns testes ignorados (ok / ignorados): `daemon-bind-failure` (3/1), `daemon-socket-fallback` (8/6), `db-reopen-on-replace` (2/4), `installer-targets` (165/2), `mcp-unindexed` (7/1), `resolver-pool-sizing` (9/1), `security` (46/2), `spanner-preflight` (5/3, os 3 são Spanner), `strip-cstyle-differential` (46/23, kernel), `unsafe-index-root` (4/1).
 
 ### 2. Depende do Spanner/Omni
 
-Ignorados (skip automático, sem Omni/credenciais), 99 testes:
+Ignorados por inteiro (skip automático sem Omni/credenciais), 99 testes:
 
 - `batchwrite-byte-cap-omni.test.ts` (1 ignorados)
 - `batchwrite-recovery-omni.test.ts` (4 ignorados)
@@ -231,16 +245,19 @@ Ignorados (skip automático, sem Omni/credenciais), 99 testes:
 - `stateless-writer-omni.test.ts` (4 ignorados)
 - `stored-source-omni.test.ts` (5 ignorados)
 
-Falhas ligadas ao Spanner (2 testes):
+Também ignorados por depender do Spanner: `spanner-store` (17), `spanner-attach` (6) e `spanner-preflight` (3, parcial). Total: 125.
+
+Falha ligada ao Spanner (1 teste):
 
 | Arquivo | Teste | Causa |
 |---|---|---|
-| `spanner-client.test.ts` | health check Omni com servidor HTTP/1.1 comum: esperava `ECONNREFUSED` e recebeu `NON_GRPC`/`UNAVAILABLE` | Código do cliente Spanner; o erro devolvido muda no Windows. Não precisa de Omni. |
-| `architecture-guards.test.ts` | guarda do README/`omni-start.sh` (`docker run ... spannercg-omni`) | Guarda de documentação do Omni. Provável efeito de CRLF no checkout (`core.autocrlf=true`); não confirmado. |
+| `spanner-client.test.ts` | health check Omni com servidor HTTP/1.1 comum | O teste espera `NON_GRPC` ou `UNAVAILABLE` e recebe `ECONNREFUSED`. Código do cliente Spanner; não precisa de Omni. |
 
-Ignorados fora do padrão `*-omni`, por motivo ainda não classificado (kernel, plataforma ou Spanner): `spanner-store` (17), `spanner-attach` (6), `spanner-preflight` (3), `terraform-sync-runner` (7) são nomes ligados ao Spanner. Os testes `kernel-*-parity`, `strip-cstyle-differential` e `daemon-*` também têm ignorados (motivo não investigado).
+### 3. Ignorados por kernel ou plataforma
 
-### 3. Falha por outro motivo (não Spanner), medição B
+Totalmente ignorados, não Spanner (20 arquivos): `c-fnptr-kernel-sweep`, 14 `kernel-*` (`ccpp`, `csharp`, `dart`, `grammar`, `kotlin`, `lua`, `php`, `r`, `ruby`, `rustlang`, `scaffold`, `scala`, `swift`, `tsjs`) por kernel nativo não compilado; `terraform-sync-runner`, `proxy-connect`, `mcp-startup-orphan`, `index-orphan-watchdog`, `mcp-ppid-watchdog` por plataforma. Os outros 2 totalmente ignorados são `spanner-store` e `spanner-attach` (categoria 2).
+
+### 4. Falha por outro motivo (não Spanner), medição B
 
 | Arquivo | Falhas | Causa |
 |---|---|---|
@@ -251,11 +268,12 @@ Ignorados fora do padrão `*-omni`, por motivo ainda não classificado (kernel, 
 | `mcp-roots.test.ts` | 3 | `EPERM` ao apagar diretório temporário |
 | `resolution.test.ts` | 4 | `EPERM` ao apagar diretório temporário |
 | `out-of-repo-scratch.test.ts` | 2 | sobra `spannercg-scratch-*` no `$TMPDIR` ao fim do teste (passa pelo fluxo de push ao Spanner, mas falha por limpeza no Windows) |
-| `setup-global-config.test.ts` | 2 | `readGlobalConfig` devolve campos `undefined` onde o teste espera `{}`; ver Achados |
+| `setup-global-config.test.ts` | 2 | grava no perfil real do usuário; ver Achado 1 |
+| `architecture-guards.test.ts` | 1 | CRLF do checkout no Windows (`core.autocrlf=true`): com `README.md` e `omni-start.sh` em LF passa 11/11. Confirmado pelo TL. |
 | `extraction.test.ts` | 1 | timeout de 5 s (Kotlin multiplatform), possível lentidão |
 | `value-reference-edges.test.ts` | 1 | timeout de 5 s (Kotlin), possível lentidão |
 
-Nenhuma dessas 30 falhas exige o Spanner. Os `EPERM` e timeouts parecem específicos do Windows; os timeouts variam entre execuções (A: `extraction`, `mcp-unindexed`; B: `extraction`, `value-reference-edges`) e `mcp-daemon` falhou 9 vezes em A e 4 em B, então esses números têm ruído.
+Nenhuma dessas 31 falhas exige o Spanner. Os `EPERM` e timeouts parecem específicos do Windows; os timeouts variam entre execuções (A: `extraction`, `mcp-unindexed`; B: `extraction`, `value-reference-edges`) e `mcp-daemon` falhou 9 vezes em A e 4 em B, então esses números têm ruído.
 
 ## Medição A: o que falhou só por falta de `dist/`
 
@@ -263,14 +281,12 @@ Nenhuma dessas 30 falhas exige o Spanner. Os `EPERM` e timeouts parecem específ
 
 ## Achados
 
-1. **Violação de hermeticidade**: o `globalSetup` do vitest (`__tests__/helpers/vitest-global-setup.ts`) detectou que a suíte cria `%APPDATA%\spannercg\config.json` (conteúdo de fixture: `backend: cloud`, `project: acme-dev`, `instance: cg-dev-1`) fora do sandbox. Ele remove o arquivo, guarda `.bak` e encerra com erro, então `npm test` sai com exit 1 mesmo que tudo passe. Teste responsável não identificado; é provável que se relacione às falhas de `setup-global-config`.
+1. **A suíte grava na config real do usuário (Windows)**: `setup-global-config.test.ts` passa só `XDG_CONFIG_HOME`, mas no Windows `globalConfigDir` lê `APPDATA` e, sem ele, usa `~/AppData/Roaming`. O teste cria `%APPDATA%\spannercg\config.json` (fixture: `backend: cloud`, `project: acme-dev`, `instance: cg-dev-1`). O `globalSetup` (`__tests__/helpers/vitest-global-setup.ts`) detecta, remove o arquivo e encerra com erro, então `npm test` sai com exit 1 mesmo que tudo passe. Rodar só esse arquivo reproduz as 2 falhas e o erro (verificado pelo TL). **Aviso: no Windows, rodar a suíte toca a config real do spannercg; use `USERPROFILE`/`APPDATA` em sandbox.** A correção é de código e fica fora deste PR.
 2. `npm test` não compila; vários testes exigem `npm run build` antes.
 3. `npm install` avisa de 30 vulnerabilidades (5 críticas) e bloqueia scripts de `esbuild` e `protobufjs`; os testes rodaram assim mesmo.
-4. A suíte inteira roda sem Omni e sem credenciais: os testes de Spanner se ignoram sozinhos. A dependência real do Spanner na linha de base é pequena (99 ignorados e 2 falhas).
+4. A suíte roda sem Omni e sem credenciais: os testes de Spanner se ignoram sozinhos. A dependência do Spanner na linha de base é de 125 ignorados e 1 falha.
 
 ## Fora de escopo / não verificado
 
 - Linux/macOS não medidos; o CI do projeto pode ter resultado diferente.
-- Motivo exato de cada teste ignorado fora do padrão Omni.
-- Causa raiz do `architecture-guards` e do arquivo de configuração criado.
 - Medição repetida para quantificar a variação dos timeouts.

@@ -1,0 +1,270 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Use of this source code is governed by an MIT-style
+ * license that can be found in the LICENSE file or at
+ * https://opensource.org/licenses/MIT.
+ */
+
+/**
+ * `setup` without Google: the sqlite flow, the flag validation and the
+ * confirmation shown when a machine leaves the sqlite profile.
+ * Pure unit tests: every effect is a fake.
+ */
+import { describe, it, expect } from 'vitest';
+import { runSqliteSetup, confirmLeaveSqlite } from '../src/setup/sqlite';
+import { validateSetupFlags, runOmniSetup } from '../src/setup/omni';
+import { runSetup } from '../src/setup/wizard';
+import { runEngineerSetup, ENGINEER_CANCEL } from '../src/setup/engineer';
+import { preflightSpanner } from '../src/db/spanner-preflight';
+import type { GlobalSpannerConfig } from '../src/setup/global-config';
+
+const CANCEL = Symbol('cancel');
+
+function prompter(answers: Array<boolean | symbol> = []) {
+  const log: string[] = [];
+  const queue = [...answers];
+  const p = {
+    intro: (m: string) => log.push(`intro:${m}`),
+    outro: (m: string) => log.push(`outro:${m}`),
+    info: (m: string) => log.push(`info:${m}`),
+    error: (m: string) => log.push(`error:${m}`),
+    note: (m: string, t?: string) => log.push(`note:${t ?? ''}:${m}`),
+    text: async () => { throw new Error('unexpected text prompt'); },
+    select: async () => { throw new Error('unexpected select prompt'); },
+    confirm: async (o: { message: string }) => {
+      log.push(`confirm:${o.message}`);
+      if (queue.length === 0) throw new Error('unexpected confirm: ' + o.message);
+      return queue.shift()!;
+    },
+    task: async <T,>(_s: string, w: () => Promise<T>) => w(),
+  };
+  return { p, log };
+}
+
+const SQLITE_CFG: GlobalSpannerConfig = { backend: 'sqlite', registryPath: '/data/registry.db' };
+
+describe('validateSetupFlags: sqlite', () => {
+  it('accepts --backend sqlite alone and picks the sqlite mode', () => {
+    expect(validateSetupFlags({ backend: 'sqlite' })).toEqual({ ok: true, mode: 'sqlite' });
+    expect(validateSetupFlags({ backend: ' SQLite ' })).toEqual({ ok: true, mode: 'sqlite' });
+  });
+
+  it.each([
+    { project: 'p' }, { instance: 'i' }, { provision: true }, { endpoint: 'localhost:15000' }, { registryDb: 'x' },
+  ])('rejects sqlite combined with %o', (extra) => {
+    const r = validateSetupFlags({ backend: 'sqlite', ...extra });
+    expect(r.ok).toBe(false);
+  });
+
+  it('names sqlite among the valid backends', () => {
+    const r = validateSetupFlags({ backend: 'mysql' });
+    expect(r).toMatchObject({ ok: false });
+    expect((r as { error: string }).error).toContain('sqlite');
+  });
+});
+
+describe('runSqliteSetup', () => {
+  const base = (over: Partial<Parameters<typeof runSqliteSetup>[0]> = {}) => {
+    const { p, log } = prompter();
+    const calls = { boot: [] as string[], written: [] as unknown[], agents: [] as boolean[] };
+    const deps = {
+      prompt: p,
+      readConfig: () => ({}) as GlobalSpannerConfig,
+      writeProfile: (profile: unknown) => { calls.written.push(profile); return '/cfg/config.json'; },
+      bootstrapRegistry: async (path: string) => { calls.boot.push(path); return { repoCount: 0 }; },
+      defaultRegistryPath: () => '/cfg/registry.db',
+      installAgents: async (u: boolean) => { calls.agents.push(u); },
+      nonInteractive: true,
+      ...over,
+    };
+    return { deps, calls, log };
+  };
+
+  it('creates the registry, writes the sqlite profile and wires the agents unattended', async () => {
+    const { deps, calls, log } = base();
+    const r = await runSqliteSetup(deps);
+    expect(r.status).toBe('complete');
+    expect(calls.boot).toEqual(['/cfg/registry.db']);
+    expect(calls.written).toEqual([{ backend: 'sqlite', registryPath: '/cfg/registry.db' }]);
+    expect(calls.agents).toEqual([true]);
+    const text = log.join('\n');
+    expect(text).toContain('Nothing here needs gcloud or Docker');
+  });
+
+  it('keeps the registry path already configured', async () => {
+    const { deps, calls } = base({ readConfig: () => SQLITE_CFG });
+    await runSqliteSetup(deps);
+    expect(calls.boot).toEqual(['/data/registry.db']);
+  });
+
+  it('does not write anything when the registry cannot be created', async () => {
+    const { deps, calls } = base({ bootstrapRegistry: async () => { throw new Error('disk full'); } });
+    const r = await runSqliteSetup(deps);
+    expect(r.status).toBe('bootstrap-failed');
+    expect(calls.written).toEqual([]);
+    expect(calls.agents).toEqual([]);
+  });
+
+  it('asks before wiring the agents when interactive, and respects "no"', async () => {
+    const { p } = prompter([false]);
+    const { deps, calls } = base({ prompt: p, nonInteractive: false });
+    const r = await runSqliteSetup(deps);
+    expect(r.status).toBe('complete');
+    expect(calls.agents).toEqual([]);
+    expect(calls.written.length).toBe(1);
+  });
+
+  it('wires the agents with prompts when interactive and confirmed', async () => {
+    const { p } = prompter([true]);
+    const { deps, calls } = base({ prompt: p, nonInteractive: false });
+    await runSqliteSetup(deps);
+    expect(calls.agents).toEqual([false]);
+  });
+
+  it('warns when an environment override would hide the saved profile', async () => {
+    const { deps, log } = base({ effectiveBackend: () => ({ backend: 'cloud' }) });
+    await runSqliteSetup(deps);
+    expect(log.some((l) => l.startsWith('error:') && l.includes('overrides'))).toBe(true);
+  });
+
+  it('is silent about overrides when the effective profile matches', async () => {
+    const { deps, log } = base({ effectiveBackend: () => ({ backend: 'sqlite', registryPath: '/cfg/registry.db' }) });
+    await runSqliteSetup(deps);
+    expect(log.some((l) => l.includes('overrides'))).toBe(false);
+  });
+
+  it('announces the switch away from cloud and leaves remote data alone', async () => {
+    const { deps, log } = base({ readConfig: () => ({ backend: 'cloud', project: 'p', instance: 'i' }) });
+    await runSqliteSetup(deps);
+    expect(log.join('\n')).toContain('remote data is untouched');
+  });
+});
+
+describe('confirmLeaveSqlite', () => {
+  it('proceeds without asking when the machine is not on sqlite', async () => {
+    const { p } = prompter();
+    expect(await confirmLeaveSqlite(p, { backend: 'cloud', instance: 'i' }, 'x', false)).toBe('proceed');
+  });
+  it('only announces the switch when non-interactive', async () => {
+    const { p, log } = prompter();
+    expect(await confirmLeaveSqlite(p, SQLITE_CFG, 'Google Cloud Spanner', true)).toBe('proceed');
+    expect(log.join('\n')).toContain('Switching machine configuration from local files');
+  });
+  it('asks with "keep" as the default and maps the answers', async () => {
+    let initial: boolean | undefined = true;
+    const mk = (a: boolean | symbol) => ({
+      info: () => undefined,
+      confirm: async (o: { initialValue?: boolean }) => { initial = o.initialValue; return a; },
+    });
+    expect(await confirmLeaveSqlite(mk(true), SQLITE_CFG, 'x', false)).toBe('proceed');
+    expect(initial).toBe(false);
+    expect(await confirmLeaveSqlite(mk(false), SQLITE_CFG, 'x', false)).toBe('keep');
+    expect(await confirmLeaveSqlite(mk(CANCEL), SQLITE_CFG, 'x', false)).toBe('cancel');
+  });
+});
+
+describe('leaving sqlite from the other setup flows', () => {
+  it('cloud wizard: "no" keeps sqlite and never calls gcloud', async () => {
+    const { p, log } = prompter([false]);
+    let gcloudCalls = 0;
+    const gcloud = new Proxy({}, { get: () => () => { gcloudCalls++; return Promise.resolve([]); } });
+    let written = 0;
+    const r = await runSetup({
+      gcloud: gcloud as never,
+      prompt: p as never,
+      readDefault: () => SQLITE_CFG,
+      writeConfig: () => { written++; return '/x'; },
+    });
+    expect(r.status).toBe('complete');
+    expect(gcloudCalls).toBe(0);
+    expect(written).toBe(0);
+    expect(log.join('\n')).toContain('local files');
+  });
+
+  it('cloud wizard: cancel at the question cancels', async () => {
+    const { p } = prompter([CANCEL]);
+    const r = await runSetup({
+      gcloud: {} as never, prompt: p as never, readDefault: () => SQLITE_CFG, writeConfig: () => '/x',
+    });
+    expect(r.status).toBe('cancelled');
+  });
+
+  it('cloud wizard: "yes" goes on to the gcloud credential check', async () => {
+    const { p } = prompter([true]);
+    let asked = false;
+    const gcloud = { activeAccounts: async () => { asked = true; return []; } };
+    const r = await runSetup({
+      gcloud: gcloud as never, prompt: p as never, readDefault: () => SQLITE_CFG, writeConfig: () => '/x',
+    });
+    expect(asked).toBe(true);
+    expect(r.status).toBe('auth-required');
+  });
+
+  it('omni: "no" keeps sqlite without probing the endpoint', async () => {
+    const { p } = prompter([false]);
+    let probed = false;
+    const r = await runOmniSetup({
+      prompt: p as never,
+      readConfig: () => SQLITE_CFG,
+      writeProfile: () => { throw new Error('must not write'); },
+      checkHealth: async () => { probed = true; return { ok: true } as never; },
+    });
+    expect(r.status).toBe('complete');
+    expect(probed).toBe(false);
+  });
+
+  it('omni: cancel cancels', async () => {
+    const { p } = prompter([CANCEL]);
+    const r = await runOmniSetup({
+      prompt: p as never, readConfig: () => SQLITE_CFG, writeProfile: () => '/x',
+    });
+    expect(r.status).toBe('cancelled');
+  });
+
+  it('connect: "no" keeps sqlite and does not write', async () => {
+    const { p } = prompter([false]);
+    const r = await runEngineerSetup({
+      prompt: p as never,
+      readConfig: () => SQLITE_CFG,
+      writeConfig: () => { throw new Error('must not write'); },
+      activeAccounts: async () => { throw new Error('must not call gcloud'); },
+      probe: async () => { throw new Error('must not probe'); },
+    });
+    expect(r.status).toBe('complete');
+    expect(r.config).toEqual(SQLITE_CFG);
+  });
+
+  it('connect: cancel cancels', async () => {
+    const { p } = prompter([ENGINEER_CANCEL]);
+    const r = await runEngineerSetup({
+      prompt: p as never, readConfig: () => SQLITE_CFG, writeConfig: () => '/x',
+      activeAccounts: async () => [], probe: async () => ({ ok: true, repoCount: 0 }),
+    });
+    expect(r.status).toBe('cancelled');
+  });
+
+  it('connect: "yes" drops the sqlite registry path from the cloud config', async () => {
+    const { p } = prompter([true]);
+    let saved: GlobalSpannerConfig | undefined;
+    await runEngineerSetup({
+      prompt: p as never,
+      readConfig: () => SQLITE_CFG,
+      writeConfig: (c) => { saved = c; return '/x'; },
+      activeAccounts: async () => ['me'],
+      probe: async () => ({ ok: true, repoCount: 1 }),
+      project: 'proj',
+      instance: 'inst',
+      nonInteractive: false,
+    });
+    expect(saved).toMatchObject({ backend: 'cloud', project: 'proj', instance: 'inst' });
+    expect(saved?.registryPath).toBeUndefined();
+  });
+});
+
+describe('preflightSpanner on sqlite', () => {
+  it('needs nothing from Google: ok, no network check', async () => {
+    const r = await preflightSpanner({ backend: 'sqlite', registryPath: '/x/registry.db' } as never);
+    expect(r).toMatchObject({ ok: true, checked: false });
+  });
+});

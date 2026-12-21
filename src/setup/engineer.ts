@@ -29,6 +29,7 @@
 import type { GlobalSpannerConfig } from './global-config';
 import { REGISTRY_DEFAULT_DATABASE, type RegistryConfig, type RegistryRepoRow } from '../registry/registry-store';
 import { formatSpannerBackendLabel, isOmniConfig } from '../db/connection-profile';
+import { confirmLeaveSqlite } from './sqlite';
 
 export const ENGINEER_CANCEL = Symbol('engineer-setup-cancel');
 
@@ -176,7 +177,16 @@ export async function runEngineerSetup(deps: EngineerSetupDeps): Promise<Enginee
     }
   }
 
-  const config: GlobalSpannerConfig = existing.backend === 'omni'
+  if (existing.backend === 'sqlite') {
+    const decision = await confirmLeaveSqlite(prompt, existing, 'a shared Google Cloud Spanner instance', deps.nonInteractive);
+    if (decision === 'cancel') return { status: 'cancelled' };
+    if (decision === 'keep') {
+      prompt.info('Keeping the local files configuration.');
+      return { status: 'complete', config: existing };
+    }
+  }
+
+  const config: GlobalSpannerConfig = existing.backend === 'omni' || existing.backend === 'sqlite'
     ? {
         backend: 'cloud',
         project: deps.project?.trim() || undefined,

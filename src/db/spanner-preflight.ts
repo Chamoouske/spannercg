@@ -125,6 +125,10 @@ export async function preflightSpanner(cfg: SpannerBackendConfig): Promise<Spann
     databaseExists: false,
     hasGraph: false,
   };
+  // Local files need nothing from Google: no credentials, no instance, no database to probe.
+  if ((cfg as { backend?: string }).backend === 'sqlite') {
+    return { ...out, checked: false, ok: true };
+  }
   if (process.env.SPANNERCG_SKIP_SPANNER_PREFLIGHT === '1') {
     return { ...out, checked: false, ok: true };
   }

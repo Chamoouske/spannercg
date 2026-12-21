@@ -367,6 +367,17 @@ spannercg uninstall
 
 Project graphs and your machine configuration are left untouched. To remove the CLI itself, run `npm uninstall -g @google-cloud/spannercg`.
 
+### Run on local files, without Google Cloud
+
+No `gcloud`, no Docker, no credentials. One command creates the machine's registry file, saves the profile and wires the MCP server into your coding agents:
+
+```bash
+spannercg setup --backend sqlite     # add --no-agents to skip the agent wiring
+cd <your-project> && spannercg index
+```
+
+Each project keeps its own graph in `<project>/.spannercg/spannercg.db`; the only file shared by the machine is `registry.db` next to `config.json`. In the interactive `spannercg setup` menu this is the first (suggested) option. Switching later to Cloud Spanner or Omni asks for confirmation and leaves the local files on disk.
+
 ### Run locally with Spanner Omni instead of Cloud Spanner
 
 To run SpannerCG entirely on your own machine without a Google Cloud project, `gcloud`, or ADC credentials, use **Spanner Omni** in Docker (see the [Spanner Omni setup guide](https://docs.cloud.google.com/spanner-omni/setup) and [editions and licensing overview](https://docs.cloud.google.com/spanner-omni/editions-overview)). Spanner Omni mode is intended for local single-machine experimentation and development; for shared team or enterprise production deployments, use Google Cloud Spanner:

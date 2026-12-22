@@ -72,6 +72,11 @@ export interface RunInstallerOptions {
   /** Skip the auto-allow prompt; use this value directly. */
   autoAllow?: boolean;
   /**
+   * Prompt library to use instead of loading `@clack/prompts`. Tests pass a stub:
+   * the dynamic import below does not work inside vitest on every Node version.
+   */
+  prompts?: typeof import('@clack/prompts');
+  /**
    * Skip every confirm and use defaults: location=global,
    * autoAllow=true, target=auto. For scripting / CI.
    */
@@ -114,7 +119,7 @@ export async function runInstaller(): Promise<void> {
 }
 
 export async function runInstallerWithOptions(opts: RunInstallerOptions): Promise<void> {
-  const clack = await importESM('@clack/prompts');
+  const clack = opts.prompts ?? (await importESM('@clack/prompts'));
 
   clack.intro(`SpannerCG v${getVersion()}`);
 

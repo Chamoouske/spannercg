@@ -317,6 +317,14 @@ describe('registry path validation (blocker 3)', () => {
   });
 });
 
+// With `yes` and a named target the installer asks nothing, so every prompt call
+// can be a no-op. (The real library is loaded by a dynamic import that vitest
+// cannot run on every Node version.)
+const quietPrompts: any = new Proxy(function () { /* callable */ }, {
+  get: () => quietPrompts,
+  apply: () => quietPrompts,
+});
+
 describe('installer without the Google npm package (blockers 1 and 2)', () => {
   it('installCli:false never runs npm, writes no allow rule and no hook', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-inst-'));
@@ -333,7 +341,7 @@ describe('installer without the Google npm package (blockers 1 and 2)', () => {
     process.env.USERPROFILE = home;
     process.env.PATH = bin + path.delimiter + (process.env.PATH ?? '');
     try {
-      await runInstallerWithOptions({ yes: true, autoAllow: false, promptHook: 'leave', installCli: false, target: 'claude', location: 'global' });
+      await runInstallerWithOptions({ prompts: quietPrompts, yes: true, autoAllow: false, promptHook: 'leave', installCli: false, target: 'claude', location: 'global' });
       expect(fs.existsSync(marker)).toBe(false);
       const claudeJson = JSON.parse(fs.readFileSync(path.join(home, '.claude.json'), 'utf8'));
       expect(claudeJson.mcpServers?.spannercg).toBeTruthy();
@@ -388,8 +396,8 @@ describe('the sqlite setup leaves the prompt hook as the user chose', () => {
     const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
     process.env.HOME = home; process.env.USERPROFILE = home;
     try {
-      if (preInstall) await runInstallerWithOptions({ yes: true, target: 'claude', location: 'global' });
-      await runInstallerWithOptions({ yes: true, autoAllow: false, promptHook: 'leave', installCli: false, target: 'claude', location: 'global' });
+      if (preInstall) await runInstallerWithOptions({ prompts: quietPrompts, yes: true, target: 'claude', location: 'global' });
+      await runInstallerWithOptions({ prompts: quietPrompts, yes: true, autoAllow: false, promptHook: 'leave', installCli: false, target: 'claude', location: 'global' });
       const f = path.join(home, '.claude', 'settings.json');
       const text = fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
       return { hook: /prompt-hook/.test(text), allow: text.includes('mcp__spannercg__') };

@@ -2,7 +2,7 @@
 
 This guide is for engineers who use the shared graph through an AI coding agent. It covers agent configuration, asking questions within and across repos, searching code in the dashboard, and verifying that everything works.
 
-You never index anything. You read graphs that the platform team already published.
+In shared Spanner mode you never index anything: you read graphs that the platform team already published. In the default sqlite mode (local files, no Google Cloud) you index your own projects with `spannercg index`, and the graph stays on your machine.
 
 ## Table of contents
 
@@ -18,8 +18,8 @@ You never index anything. You read graphs that the platform team already publish
 
 ## Prerequisites
 
-- **Local files, no Google (default):** run `spannercg setup --backend sqlite`, then `spannercg index` in each project. Each project keeps its graph in `.spannercg/spannercg.db`. You need only Node.js 22.16 or later and the CLI installed [from a clone of the fork](README.md#install-the-cli-platform-team-and-other-coding-agents). Skip the Spanner prerequisites below.
-- Shared Spanner mode: your platform team has onboarded repos to a shared Google Cloud Spanner instance (or you have indexed repos into a local Spanner Omni container on this machine). To check, run `spannercg repos`.
+- **Local files, no Google (default):** run `spannercg setup --backend sqlite`, then `spannercg index` in each project. Each project keeps its graph in `.spannercg/spannercg.db`. You need only Node.js 22.16+ or 24+ and the CLI installed [from a clone of the fork](README.md#install-the-cli-platform-team-and-other-coding-agents). Skip the Spanner prerequisites below.
+- Shared Spanner mode only: your platform team has onboarded repos to a shared Google Cloud Spanner instance (or you have indexed repos into a local Spanner Omni container on this machine). To check, run `spannercg repos`.
 - You configured this machine once with `spannercg connect` (for a team Cloud Spanner instance) or `spannercg setup --backend omni` (for a local Spanner Omni container on `localhost:15000`). The [quick start](README.md#get-started) covers both.
 - You use an agent that supports MCP, such as Claude Code, Cursor, Codex CLI, opencode, Hermes Agent, Gemini CLI, Antigravity, or Kiro.
 
@@ -178,6 +178,8 @@ The command prints the relevant symbols' source, grouped by file, with the call 
 
 Every repo on the instance is queryable from anywhere, including repos you never cloned.
 
+> **sqlite mode:** there is no shared instance. `spannercg repos` lists the repos recorded in this machine's registry file and `spannercg status --repo NAME` shows one of them, but `--repo` on the other read commands (`explore`, `query`, `node`, `callers`, `callees`, `impact`, `files`, `affected`) and the `repo` argument of the MCP tools need a shared Spanner instance. They fail with "No shared instance is configured" or "Cross-repo queries aren't available here". In sqlite mode, ask from inside the project you indexed.
+
 1. List the available repos:
 
    ```bash
@@ -241,7 +243,7 @@ Run these checks in order. Each one isolates a different part of the chain.
    spannercg repos
    ```
 
-   A repo list means your credentials and network are fine. An error here is a connection problem; see [Troubleshoot](#troubleshoot).
+   A repo list means your credentials and network are fine. An error here is a connection problem; see [Troubleshoot](#troubleshoot). In sqlite mode the command lists the machine's local registry file, so a repo you indexed here must appear in it (an empty registry says so).
 
 2. Confirm that the graph answers:
 
@@ -263,7 +265,11 @@ In order of likelihood:
 2. The agent needs a nudge. Say "use spannercg" once; it sticks for the session.
 3. The agent isn't configured. Run `spannercg install` and check that the agent is listed as configured.
 
-### Tool calls fail with a credentials error
+### `… is a symbolic link or junction; SpannerCG will not read or write a graph through it`
+
+SpannerCG refuses a `.spannercg` folder that is a symbolic link or junction, resolves outside the project, or contains a link, so a graph is never read or written through a link. Replace it with a real folder: `spannercg uninit` removes a linked `.spannercg` (only the link, never what it points to), then run `spannercg index` again.
+
+### Tool calls fail with a credentials error (shared Spanner mode)
 
 Your Google Cloud sign-in expired. Sign in again:
 
@@ -306,11 +312,11 @@ spannercg daemon
 | `--target IDS`, `--location WHERE`, `--yes` | `install`, `uninstall` | Choose agents, choose global or per-repo scope, skip prompts. |
 | `--print-config ID` | `install` | Print an agent's configuration block without writing files. |
 | `--no-permissions` | `install` | Skip the auto-allow permission list (Claude Code only). |
-| `--repo NAME` | `explore`, `status`, `query`, `node`, `callers`, `callees`, `impact`, `files`, `affected` | Query another repo on the instance, no checkout needed. |
+| `--repo NAME` | `explore`, `status`, `query`, `node`, `callers`, `callees`, `impact`, `files`, `affected` | Query another repo on the instance, no checkout needed. Shared Spanner mode only, except `status`, which also reads the local registry in sqlite mode. |
 | `--json` | `repos`, `status`, `query` | Machine-readable output. |
 | `SPANNERCG_MCP_TOOLS` | environment | Expose more MCP tools to agents, such as `explore,node,search,callers`. The default is `explore` only. |
 
-Your connection settings live in `~/.config/spannercg/config.json` (`%APPDATA%\spannercg` on Windows). The file holds coordinates only; credentials stay with gcloud.
+Your connection settings live in `~/.config/spannercg/config.json` (`%APPDATA%\spannercg` on Windows). In sqlite mode the file holds `backend` and the registry file path (`registry.db`, next to it by default); in Spanner modes it holds coordinates only. Credentials stay with gcloud.
 
 ## What's next
 

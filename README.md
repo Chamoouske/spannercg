@@ -1,6 +1,6 @@
 # SpannerCG
 
-**A code graph for your AI agents. It runs on local files, with no Google Cloud account.** SpannerCG indexes a repo into a SQLite file inside it (`.spannercg/spannercg.db`, with full-text search) and serves that graph to your agent over MCP. Ask how something works and get the exact source, the call paths, and the blast radius in one call. You need Node.js 22.16 or later and nothing else: no `gcloud`, no Docker, no credentials, no network.
+**A code graph for your AI agents. It runs on local files, with no Google Cloud account.** SpannerCG indexes a repo into a SQLite file inside it (`.spannercg/spannercg.db`, with full-text search) and serves that graph to your agent over MCP. Ask how something works and get the exact source, the call paths, and the blast radius in one call. You need Node.js 22.16+ or 24+ and nothing else: no `gcloud`, no Docker, no credentials, no network.
 
 For a team that wants one **shared** graph, SpannerCG can also serve it from Google Cloud Spanner (cloud) or a local [Spanner Omni](#run-locally-with-spanner-omni-instead-of-cloud-spanner) container. These are options, not requirements; the `@google-cloud/spanner` SDK is an optional dependency and is never loaded in sqlite mode.
 
@@ -46,7 +46,7 @@ SpannerCG serves one shared code graph to a whole team. Which commands you run d
 
 ## Get started
 
-Every step is one command plus what you should see. SpannerCG runs on Node.js 22.16 or later.
+Every step is one command plus what you should see. SpannerCG runs on Node.js 22.16+ or 24+.
 
 ### Install as an agent plugin (shared Spanner mode only)
 
@@ -397,7 +397,7 @@ spannercg setup --backend sqlite     # --no-agents skips the agent wiring
 cd <your-project> && spannercg index
 ```
 
-Each project keeps its own graph in `<project>/.spannercg/spannercg.db`; the only file shared by the machine is `registry.db` next to `config.json`. In the interactive `spannercg setup` menu this is the first (suggested) option. Switching later to Cloud Spanner or Omni asks for confirmation and leaves the local files on disk.
+Each project keeps its own graph in `<project>/.spannercg/spannercg.db`; the only file shared by the machine is `registry.db` next to `config.json` (set another path with `SPANNERCG_SQLITE_REGISTRY`). `spannercg repos`, `status` and `drop-repo` read that registry. Cross-repo `--repo` queries need a shared Spanner instance, except `status --repo`. SpannerCG refuses a `.spannercg` folder that is a symbolic link or junction, or that contains one; `spannercg uninit` removes the link itself and leaves its target alone. In the interactive `spannercg setup` menu this is the first (suggested) option. Switching later to Cloud Spanner or Omni asks for confirmation and leaves the local files on disk.
 
 ### Run locally with Spanner Omni instead of Cloud Spanner
 
@@ -446,6 +446,8 @@ The quick start above covers the main path. The guides cover the rest:
 - [Manage repos on the shared instance](repo-management.md): onboarding many repos, syncing from CI, dropping and re-adding a repo, the live dashboard, and troubleshooting. For the platform team.
 - [Use SpannerCG with your AI agent](using-spannercg.md): agent configuration, questions across repos, code search in the dashboard, and troubleshooting. For every engineer.
 - [SCIP build recipes](docs/examples/scip-build-recipes/README.md): how to build compiler-exact index artifacts in CI for each language.
+- [Analysis: adapting SpannerCG to other databases](docs/ANALISE-MULTI-BANCO.md) (in Portuguese): where the code is coupled to Spanner and the phased plan that led to the sqlite backend.
+- [Test baseline](docs/BASELINE-TESTES.md) (in Portuguese): which test files fail on a clean Windows checkout and why. For contributors.
 - [Deploy SpannerCG with Terraform](terraform/README.md): Infrastructure as Code for the shared Enterprise instance, catalog database, optional pre-created repo databases, IAM, keyless CI (Workload Identity Federation), and an optional Cloud Run + Cloud Scheduler sync job. For the platform team.
 
 ## Language support

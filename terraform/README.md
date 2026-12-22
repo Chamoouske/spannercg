@@ -1,5 +1,7 @@
 # Deploy SpannerCG with Terraform
 
+> Terraform is for the **shared Spanner mode** only. The default sqlite mode (`spannercg setup --backend sqlite`) needs no cloud resources.
+
 This directory provides an Infrastructure-as-Code alternative (and companion) to `spannercg setup` for platform teams deploying SpannerCG on Google Cloud.
 
 > **Compatibility:** the template ships with this repository and inside the `@google-cloud/spannercg` npm package (`$(npm root -g)/@google-cloud/spannercg/terraform` after a global install). The managed sync job installs `@google-cloud/spannercg@<sync_spannercg_version>` (default `0.1.19`; 0.1.17 or later is required). The bundled `modules/spannercg/schemas/*.sql` files are copies of the CLI's own `src/db/schema.spanner.sql` and `src/registry/schema.registry.sql`, refreshed by `npm run build` and checked by the unit tests. The legacy unscoped `spannercg` npm package (0.1.6 and earlier) is not supported: it expects different environment variables.

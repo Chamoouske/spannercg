@@ -18,7 +18,8 @@ You never index anything. You read graphs that the platform team already publish
 
 ## Prerequisites
 
-- Your platform team has onboarded repos to a shared Google Cloud Spanner instance (or you have indexed repos into a local Spanner Omni container on this machine). To check, run `spannercg repos`.
+- **Local files, no Google (default):** run `spannercg setup --backend sqlite`, then `spannercg index` in each project. Each project keeps its graph in `.spannercg/spannercg.db`. You need only Node.js 22.16 or later and the CLI installed [from a clone of the fork](README.md#install-the-cli-platform-team-and-other-coding-agents). Skip the Spanner prerequisites below.
+- Shared Spanner mode: your platform team has onboarded repos to a shared Google Cloud Spanner instance (or you have indexed repos into a local Spanner Omni container on this machine). To check, run `spannercg repos`.
 - You configured this machine once with `spannercg connect` (for a team Cloud Spanner instance) or `spannercg setup --backend omni` (for a local Spanner Omni container on `localhost:15000`). The [quick start](README.md#get-started) covers both.
 - You use an agent that supports MCP, such as Claude Code, Cursor, Codex CLI, opencode, Hermes Agent, Gemini CLI, Antigravity, or Kiro.
 
@@ -32,7 +33,9 @@ You don't call these tools yourself. The agent picks them up automatically after
 
 You can configure your agents either by installing the **SpannerCG plugin** (recommended for Antigravity, Claude Code, Codex, and team-wide rollouts) or via the **CLI installer** (`spannercg install`, for other coding agents).
 
-### Install as an agent plugin (recommended)
+### Install as an agent plugin (shared Spanner mode only)
+
+The plugins launch the published upstream package, which has no sqlite backend. In sqlite mode use the CLI from the fork (next section) instead.
 
 Installing the plugin bundles the SpannerCG MCP server, usage skills (`spannercg` and `spannercg-setup`), and conditional agent rules as one toggleable unit managed by your agent.
 
@@ -141,7 +144,7 @@ To remove the server from every configured agent, run the following command:
 spannercg uninstall
 ```
 
-Project graphs and your machine configuration are left untouched. To remove the CLI itself, run `npm uninstall -g @google-cloud/spannercg`.
+Project graphs and your machine configuration are left untouched. To remove the CLI itself, run `npm unlink -g @google-cloud/spannercg`.
 
 ## Ask questions about a repo
 

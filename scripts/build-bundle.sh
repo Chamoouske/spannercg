@@ -72,7 +72,14 @@ mkdir -p "$STAGE/lib" "$STAGE/bin"
 cp -R "$ROOT/dist" "$STAGE/lib/dist"
 cp "$ROOT/package.json" "$ROOT/package-lock.json" "$STAGE/lib/"
 echo "[bundle] installing production dependencies"
-( cd "$STAGE/lib" && npm ci --omit=dev --ignore-scripts >/dev/null 2>&1 )
+# stdout is noise, stderr is not: a failed install must say why.
+( cd "$STAGE/lib" && npm ci --omit=dev --ignore-scripts >/dev/null )
+# @google-cloud/spanner is an optional dependency: npm skips it silently when it
+# cannot install. The sqlite profile does not need it, but say so, so a bundle
+# without the Spanner backend is never a surprise.
+if [ ! -d "$STAGE/lib/node_modules/@google-cloud/spanner" ]; then
+  echo "[bundle] warning: @google-cloud/spanner not installed; this bundle runs the sqlite profile only" >&2
+fi
 rm -f "$STAGE/lib/package-lock.json"
 
 # 3b. Native extraction kernel (optional). Included when a prebuilt .node for

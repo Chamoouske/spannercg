@@ -2,6 +2,8 @@
 
 This guide is for the platform team that operates the shared SpannerCG instance. It covers the lifecycle of an indexed repo: onboarding, syncing, monitoring, and removal.
 
+This guide is about the **shared Spanner mode**. In the default sqlite mode there is no shared instance: each project keeps its own graph in `.spannercg/spannercg.db`, and `spannercg repos`, `status`, `sync` and `drop-repo` work on the machine's local registry file (see [Run on local files](README.md#run-on-local-files-without-google-cloud)). The Google Cloud steps below apply only when you choose Cloud Spanner or Spanner Omni.
+
 If you haven't created an instance or indexed your first repo yet, complete the [quick start](README.md#get-started) first.
 
 ## Table of contents
@@ -21,8 +23,7 @@ If you haven't created an instance or indexed your first repo yet, complete the 
 ## Prerequisites
 
 - You completed the [quick start](README.md#get-started): the shared instance exists, and this machine is configured through `spannercg setup`.
-- You are signed in to Google Cloud: `gcloud auth application-default login`.
-- Your account has the `roles/spanner.databaseUser` role on the instance. Creating new databases also requires `roles/spanner.databaseAdmin`.
+- Shared Spanner mode only: you are signed in to Google Cloud (`gcloud auth application-default login`) and your account has the `roles/spanner.databaseUser` role on the instance. Creating new databases also requires `roles/spanner.databaseAdmin`. In sqlite mode neither is needed.
 
 ## Key terms
 

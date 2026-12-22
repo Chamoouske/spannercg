@@ -334,6 +334,15 @@ export function reindexAdvisory(): string {
 export async function runUpgrade(opts: UpgradeOptions, deps: UpgradeDeps): Promise<number> {
   const { currentVersion, method } = deps;
 
+  // A source checkout (git clone + `npm link`, the way to install this fork) has
+  // no release to look up: say how to update it and never ask GitHub, whose
+  // releases are the upstream package's, not this checkout's.
+  if (method.kind === 'source') {
+    deps.warn(`Running from a source checkout at ${method.root}.`);
+    deps.log(c.dim('Upgrade it with: git pull && npm run build'));
+    return 0;
+  }
+
   // Resolve the target version (pinned or latest).
   let latest: string;
   try {
@@ -365,8 +374,8 @@ export async function runUpgrade(opts: UpgradeOptions, deps: UpgradeDeps): Promi
   }
 
   // Dispatch by install method. bundle/npm perform a real binary update, so
-  // after they succeed we self-heal the front-load hook (below); npx/source/
-  // unknown don't update anything here, so they return directly.
+  // after they succeed we self-heal the front-load hook (below); npx/
+  // unknown (source returned at the top) don't update anything here, so they return directly.
   let code: number;
   switch (method.kind) {
     case 'bundle':
@@ -382,10 +391,6 @@ export async function runUpgrade(opts: UpgradeOptions, deps: UpgradeDeps): Promi
     case 'npx':
       deps.log(c.green('npx always runs the latest version on demand — nothing to upgrade.'));
       deps.log(c.dim(`Force a fresh fetch with: npx ${NPM_PACKAGE}@latest`));
-      return 0;
-    case 'source':
-      deps.warn(`Running from a source checkout at ${method.root}.`);
-      deps.log(c.dim('Upgrade it with: git pull && npm run build'));
       return 0;
     default:
       deps.error(`Couldn’t determine how SpannerCG was installed (${method.reason}).`);

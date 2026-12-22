@@ -159,13 +159,16 @@ export function unsafeDataDirReason(projectRoot: string): string | null {
   } catch {
     return `${dir} could not be resolved; SpannerCG will not use it`;
   }
-  // A link planted as the database (or its sidecars) escapes just the same.
-  for (const name of ['spannercg.db', 'spannercg.db-wal', 'spannercg.db-shm', 'spannercg.lock']) {
-    try {
-      if (fs.lstatSync(path.join(dir, name)).isSymbolicLink()) {
-        return `${path.join(dir, name)} is a symbolic link; SpannerCG will not read or write a graph through it`;
+  // Any link directly inside it escapes just the same (the database and its
+  // sidecars, the lock, .gitignore, errors.log, ...): refuse the folder.
+  try {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) {
+        return `${path.join(dir, entry.name)} is a symbolic link; SpannerCG will not use a data folder that contains links`;
       }
-    } catch { /* absent */ }
+    }
+  } catch {
+    return `${dir} could not be read; SpannerCG will not use it`;
   }
   return null;
 }

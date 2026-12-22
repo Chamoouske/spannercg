@@ -69,6 +69,20 @@ describe('.spannercg as a link', () => {
     expect(fs.existsSync(path.join(outside, 'keep.txt'))).toBe(true);
   });
 
+  it.each(['.gitignore', 'errors.log', 'anything.txt'])('a link named %s inside a real .spannercg is refused and nothing is written outside', (name) => {
+    fs.mkdirSync(path.join(proj, '.spannercg'));
+    const victim = path.join(outside, 'victim.txt');
+    fs.writeFileSync(victim, 'original');
+    try {
+      fs.symlinkSync(victim, path.join(proj, '.spannercg', name), 'file');
+    } catch {
+      return; // file symlinks need a privilege this machine does not grant
+    }
+    expect(() => getCodeGraphDir(proj)).toThrow(/symbolic link/);
+    expect(isInitialized(proj)).toBe(false);
+    expect(fs.readFileSync(victim, 'utf8')).toBe('original');
+  });
+
   it('a symlinked database file inside a real .spannercg is refused', () => {
     fs.mkdirSync(path.join(proj, '.spannercg'));
     fs.writeFileSync(path.join(outside, 'victim.db'), 'x');
@@ -108,6 +122,22 @@ describe('index and query through a linked .spannercg', () => {
     expect(r.status).not.toBe(0);
     expect(r.stdout + r.stderr).toMatch(/symbolic link or junction/);
     expect(fs.readdirSync(outside)).toEqual([]);
+  }, 120000);
+
+  it('index refuses a link at .spannercg/.gitignore and leaves its target alone', () => {
+    fs.mkdirSync(path.join(proj, '.spannercg'));
+    const victim = path.join(outside, 'victim.txt');
+    fs.writeFileSync(victim, 'original');
+    try {
+      fs.symlinkSync(victim, path.join(proj, '.spannercg', '.gitignore'), 'file');
+    } catch {
+      return; // file symlinks need a privilege this machine does not grant
+    }
+    const r = cli(['index', proj, '--quiet']);
+    expect(r.status).not.toBe(0);
+    expect(r.stdout + r.stderr).toMatch(/symbolic link/);
+    expect(fs.readFileSync(victim, 'utf8')).toBe('original');
+    expect(fs.readdirSync(outside)).toEqual(['victim.txt']);
   }, 120000);
 
   it('a normal project still indexes and answers', () => {

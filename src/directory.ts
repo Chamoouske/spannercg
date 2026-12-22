@@ -22,6 +22,7 @@ import { hasAttachIdentity } from './db/attach-resolver';
 const DEFAULT_SPANNERCG_DIR = '.spannercg';
 
 let warnedBadDirName = false;
+const warnedUnsafeDataDir = new Set<string>();
 
 /**
  * Resolve the per-project data directory name, honoring the `SPANNERCG_DIR`
@@ -132,14 +133,56 @@ export function hasCodeGraphDirOverride(projectRoot: string): boolean {
 }
 
 /**
- * Get the .spannercg directory path for a project
+ * Why `<projectRoot>/.spannercg` must not be used, or null when it is fine.
+ *
+ * A cloned repo can ship `.spannercg` as a symlink (or a Windows junction)
+ * pointing outside the repo; the graph database would then be read or written
+ * somewhere else. A data directory is refused when it is a link of any kind, or
+ * when its real path is not inside the real path of the project root. A missing
+ * directory is fine (it has not been created yet).
+ */
+export function unsafeDataDirReason(projectRoot: string): string | null {
+  const dir = path.join(projectRoot, codeGraphDirName());
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(dir);
+  } catch {
+    return null; // absent
+  }
+  if (st.isSymbolicLink()) {
+    return `${dir} is a symbolic link or junction; SpannerCG will not read or write a graph through it`;
+  }
+  try {
+    if (!isPathInsideDir(fs.realpathSync(dir), fs.realpathSync(projectRoot))) {
+      return `${dir} resolves outside the project folder; SpannerCG will not read or write a graph there`;
+    }
+  } catch {
+    return `${dir} could not be resolved; SpannerCG will not use it`;
+  }
+  // A link planted as the database (or its sidecars) escapes just the same.
+  for (const name of ['spannercg.db', 'spannercg.db-wal', 'spannercg.db-shm', 'spannercg.lock']) {
+    try {
+      if (fs.lstatSync(path.join(dir, name)).isSymbolicLink()) {
+        return `${path.join(dir, name)} is a symbolic link; SpannerCG will not read or write a graph through it`;
+      }
+    } catch { /* absent */ }
+  }
+  return null;
+}
+
+/**
+ * Get the .spannercg directory path for a project.
+ * Throws when the in-tree data directory is a link or escapes the project
+ * (see unsafeDataDirReason). An explicit out-of-tree override (ephemeral scratch,
+ * set by the process itself) is not subject to the check.
  */
 export function getCodeGraphDir(projectRoot: string): string {
-  if (codeGraphDirOverrides.size === 0) {
-    return path.join(projectRoot, codeGraphDirName());
+  if (codeGraphDirOverrides.size > 0) {
+    const override = codeGraphDirOverrides.get(canonicalProjectKey(projectRoot));
+    if (override) return override;
   }
-  const override = codeGraphDirOverrides.get(canonicalProjectKey(projectRoot));
-  if (override) return override;
+  const reason = unsafeDataDirReason(projectRoot);
+  if (reason) throw new Error(reason);
   return path.join(projectRoot, codeGraphDirName());
 }
 
@@ -148,7 +191,19 @@ export function getCodeGraphDir(projectRoot: string): string {
  * Requires both .spannercg/ directory AND spannercg.db to exist
  */
 export function isInitialized(projectRoot: string): boolean {
-  const codegraphDir = getCodeGraphDir(projectRoot);
+  let codegraphDir: string;
+  try {
+    codegraphDir = getCodeGraphDir(projectRoot);
+  } catch (err) {
+    // An unsafe data directory is "not initialized", said once on stderr
+    // (stdout is the MCP channel). Commands that write get the error itself.
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!warnedUnsafeDataDir.has(msg)) {
+      warnedUnsafeDataDir.add(msg);
+      console.warn(`[spannercg] ${msg}.`);
+    }
+    return false;
+  }
   if (!fs.existsSync(codegraphDir) || !fs.statSync(codegraphDir).isDirectory()) {
     return false;
   }
@@ -743,7 +798,9 @@ export function createDirectory(projectRoot: string): void {
  * Remove the .spannercg directory
  */
 export function removeDirectory(projectRoot: string): void {
-  const codegraphDir = getCodeGraphDir(projectRoot);
+  // Not getCodeGraphDir: removing a link must work (it unlinks the link only).
+  const override = codeGraphDirOverrides.get(canonicalProjectKey(projectRoot));
+  const codegraphDir = override ?? path.join(projectRoot, codeGraphDirName());
 
   if (!fs.existsSync(codegraphDir)) {
     return;

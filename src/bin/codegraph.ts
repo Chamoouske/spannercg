@@ -55,7 +55,7 @@ import * as crypto from 'crypto';
 import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
-import { getCodeGraphDir, setCodeGraphDirOverride, hasCodeGraphDirOverride, isInitialized, isSpannerAttachRoot, unsafeIndexRootReason, findNearestCodeGraphRoot, planFrontload, hasStructuralKeyword, extractCodeTokens } from '../directory';
+import { getCodeGraphDir, isDataDirLink, removeDirectory, setCodeGraphDirOverride, hasCodeGraphDirOverride, isInitialized, isSpannerAttachRoot, unsafeIndexRootReason, findNearestCodeGraphRoot, planFrontload, hasStructuralKeyword, extractCodeTokens } from '../directory';
 import { extractProseCandidates } from '../search/identifier-segments';
 import { detectWorktreeIndexMismatch, worktreeMismatchWarning } from '../sync/worktree';
 import { createShimmerProgress } from '../ui/shimmer-progress';
@@ -1076,7 +1076,10 @@ program
     const projectPath = resolveProjectPath(pathArg);
 
     try {
-      if (!isInitialized(projectPath)) {
+      // A .spannercg that is a link is never opened as a graph; uninit still
+      // removes the link itself (and only the link, never its target).
+      const dataDirIsLink = isDataDirLink(projectPath);
+      if (!dataDirIsLink && !isInitialized(projectPath)) {
         warn(`SpannerCG is not initialized in ${projectPath}`);
         return;
       }
@@ -1099,9 +1102,13 @@ program
         }
       }
 
-      const { default: CodeGraph } = await loadCodeGraph();
-      const cg = await CodeGraph.openForQueries(projectPath);
-      cg.uninitialize();
+      if (dataDirIsLink) {
+        removeDirectory(projectPath); // unlinks the link only
+      } else {
+        const { default: CodeGraph } = await loadCodeGraph();
+        const cg = await CodeGraph.openForQueries(projectPath);
+        cg.uninitialize();
+      }
 
       // Clean up any git sync hooks we installed (no-op if none / not a repo).
       try {

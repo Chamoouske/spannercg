@@ -416,6 +416,22 @@ describe('runUpgrade', () => {
     expect(calls.runs).toHaveLength(0);
     expect(calls.logs.join('\n')).toMatch(/git pull/);
   });
+
+  it('source: never asks GitHub for the latest version, even with --check or when it is unreachable', async () => {
+    for (const opts of [{}, { check: true }]) {
+      let asked = false;
+      const { deps, calls } = makeDeps({
+        method: { kind: 'source', root: '/dev/spannercg' },
+        currentVersion: '0.9.8',
+        resolveLatest: async () => { asked = true; throw new Error('could not resolve the latest version from GitHub'); },
+      });
+      const code = await runUpgrade(opts, deps);
+      expect(code).toBe(0);
+      expect(asked).toBe(false);
+      expect(calls.runs).toHaveLength(0);
+      expect(calls.logs.join('\n')).toMatch(/git pull/);
+    }
+  });
 });
 
 

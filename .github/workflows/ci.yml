@@ -46,6 +46,38 @@ jobs:
       - name: Run unit test suite & v8 coverage on Omni modules
         run: npx vitest run --coverage --maxWorkers=2 --minWorkers=1
 
+  no-google:
+    name: First use without Google (sqlite, no Spanner SDK)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      # The Spanner SDK is an optional dependency: this job proves the sqlite
+      # path works when it is really absent. `npm ci --omit=optional` would also
+      # drop native parts vitest needs, so install normally and remove the SDK.
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build TypeScript & copy assets
+        run: npm run build
+
+      - name: Remove the Spanner SDK
+        run: rm -rf node_modules/@google-cloud/spanner
+
+      - name: Spanner SDK is absent
+        run: node -e "try{require.resolve('@google-cloud/spanner');process.exit(1)}catch{}"
+
+      - name: Setup, index, search and MCP with no Google
+        run: npx vitest run __tests__/sqlite-no-google-e2e.test.ts __tests__/sqlite-setup-e2e.test.ts __tests__/sqlite-profile-e2e.test.ts
+
   omni-integration:
     name: Spanner Omni Integration (${{ matrix.omni_tag }})
     runs-on: ubuntu-latest

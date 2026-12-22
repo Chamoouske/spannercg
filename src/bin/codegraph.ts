@@ -87,7 +87,7 @@ async function loadCodeGraph(): Promise<typeof import('../index')> {
     console.error(`${red}${getGlyphs().err}${reset} Failed to load SpannerCG modules.`);
     console.error(`\n  Node: ${process.version}  Platform: ${process.platform} ${process.arch}`);
     console.error(`\n  Error: ${msg}`);
-    console.error('\n  Try reinstalling with: npm install -g @google-cloud/spannercg\n');
+    console.error('\n  Reinstall from your clone of the fork: npm ci && npm run build && npm link\n');
     process.exit(1);
   }
 }

@@ -20,7 +20,6 @@
  * `--print-config` CLI flags.
  */
 
-import { execSync } from 'child_process';
 import * as path from 'path';
 import * as fs from 'fs';
 import {
@@ -73,6 +72,11 @@ export interface RunInstallerOptions {
   /** Skip the auto-allow prompt; use this value directly. */
   autoAllow?: boolean;
   /**
+   * Prompt library to use instead of loading `@clack/prompts`. Tests pass a stub:
+   * the dynamic import below does not work inside vitest on every Node version.
+   */
+  prompts?: typeof import('@clack/prompts');
+  /**
    * Skip every confirm and use defaults: location=global,
    * autoAllow=true, target=auto. For scripting / CI.
    */
@@ -80,9 +84,8 @@ export interface RunInstallerOptions {
   /** Skip every question about adding the Claude Code prompt hook; use this value. */
   promptHook?: boolean | 'leave';
   /**
-   * `false` skips the "npm install -g @google-cloud/spannercg" step. Used by the sqlite
-   * setup: that published package has no sqlite backend, so installing it would
-   * replace or break the CLI the agents are about to launch.
+   * Kept for callers: the installer never runs `npm install -g` any more (the
+   * published package has no sqlite backend), so this no longer changes anything.
    */
   installCli?: boolean;
 }
@@ -116,7 +119,7 @@ export async function runInstaller(): Promise<void> {
 }
 
 export async function runInstallerWithOptions(opts: RunInstallerOptions): Promise<void> {
-  const clack = await importESM('@clack/prompts');
+  const clack = opts.prompts ?? (await importESM('@clack/prompts'));
 
   clack.intro(`SpannerCG v${getVersion()}`);
 
@@ -134,36 +137,17 @@ export async function runInstallerWithOptions(opts: RunInstallerOptions): Promis
     return;
   }
 
-  // Step 2: install the spannercg npm package on PATH (always offered;
-  // matches existing behavior). Skipped when --yes (assume present).
-  if (opts.installCli === false) {
-    if (!isOnPath('spannercg')) {
-      clack.log.warn('`spannercg` is not on your PATH: agents cannot launch the MCP server until it is. Link this checkout (`npm link`) or add its bin folder to PATH.');
-    }
-  } else if (!useDefaults) {
-    const shouldInstallGlobally = await clack.confirm({
-      message: 'Install the spannercg CLI on your PATH? (Required so agents can launch the MCP server)',
-      initialValue: true,
-    });
-    if (clack.isCancel(shouldInstallGlobally)) {
-      clack.cancel('Installation cancelled.');
-      process.exit(0);
-    }
-    if (shouldInstallGlobally) {
-      const s = clack.spinner();
-      s.start('Installing spannercg CLI...');
-      try {
-        // Generous bound (slow networks / cold npm cache) — but bounded, so a
-        // wedged npm can't hang the interactive installer forever (#1139).
-        execSync('npm install -g @google-cloud/spannercg', { stdio: 'pipe', windowsHide: true, timeout: 120_000 });
-        s.stop('Installed spannercg CLI on PATH');
-      } catch {
-        s.stop('Could not install (permission denied)');
-        clack.log.warn('Try: sudo npm install -g @google-cloud/spannercg');
-      }
-    } else {
-      clack.log.info('Skipped CLI install — agents will not be able to launch the MCP server without it');
-    }
+  // Step 2: the agents launch `spannercg serve --mcp`, so the CLI must be on PATH.
+  // This fork is not published to npm, and the published
+  // `@google-cloud/spannercg` has no sqlite backend: installing it would replace
+  // the CLI the agents are about to launch. So we never run `npm install -g`;
+  // we only check, and say how to install from a clone (README: "Install the CLI").
+  if (!isOnPath('spannercg')) {
+    clack.log.warn(
+      '`spannercg` is not on your PATH: agents cannot launch the MCP server until it is. ' +
+      'Install this fork from a clone (git clone, npm ci, npm run build, npm link); see the README. ' +
+      'Do not install @google-cloud/spannercg: it is the upstream package without sqlite.',
+    );
   }
 
   // Step 3: where the per-agent config files should land.

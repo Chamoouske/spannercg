@@ -1,14 +1,27 @@
 # SpannerCG
 
-**One shared code graph for your whole team, served from Google Cloud Spanner.** The platform team indexes each repo once and publishes its graph to a shared Spanner instance. Every engineer's AI agent then reads that same graph: no local indexing, no per-repo setup. Ask how something works and get the exact source, the call paths, and the blast radius in one call, for repos you cloned and repos you never did. Local deployment on a single machine is also supported via [Spanner Omni](#run-locally-with-spanner-omni-instead-of-cloud-spanner).
+**A code graph for your AI agents. It runs on local files, with no Google Cloud account.** SpannerCG indexes a repo into a SQLite file inside it (`.spannercg/spannercg.db`, with full-text search) and serves that graph to your agent over MCP. Ask how something works and get the exact source, the call paths, and the blast radius in one call. You need Node.js 22.16 or later and nothing else: no `gcloud`, no Docker, no credentials, no network.
+
+For a team that wants one **shared** graph, SpannerCG can also serve it from Google Cloud Spanner (cloud) or a local [Spanner Omni](#run-locally-with-spanner-omni-instead-of-cloud-spanner) container. These are options, not requirements; the `@google-cloud/spanner` SDK is an optional dependency and is never loaded in sqlite mode.
+
+**Quick start (no Google):**
+
+```bash
+git clone https://github.com/Chamoouske/spannercg.git
+cd spannercg && npm ci && npm run build && npm link   # installs the `spannercg` command
+spannercg setup --backend sqlite                       # saves the profile, wires your agents
+cd <your-project> && spannercg index                   # builds <your-project>/.spannercg/spannercg.db
+```
+
+Then restart your agent and ask it a "how does X work?" question. Details: [Install the CLI](#install-the-cli-platform-team-and-other-coding-agents) and [Run on local files, without Google Cloud](#run-on-local-files-without-google-cloud).
 
 <img src="https://raw.githubusercontent.com/cloudspannerecosystem/spannercg/main/assets/dashboard-repo-details.png" alt="SpannerCG dashboard showing every repo on the shared instance, with one repo's details expanded" width="900" />
 
 ## Table of contents
 
-- [The two roles](#the-two-roles)
+- [The two roles (shared Spanner mode)](#the-two-roles)
 - [Get started](#get-started)
-  - [Install as an agent plugin (recommended for engineers)](#install-as-an-agent-plugin-recommended-for-engineers)
+  - [Install as an agent plugin (shared Spanner mode only)](#install-as-an-agent-plugin-shared-spanner-mode-only)
   - [Install the CLI (platform team and other coding agents)](#install-the-cli-platform-team-and-other-coding-agents)
   - [Connect as an individual engineer](#connect-as-an-individual-engineer)
   - [Onboard repos as the platform team](#onboard-repos-as-the-platform-team)
@@ -35,7 +48,9 @@ SpannerCG serves one shared code graph to a whole team. Which commands you run d
 
 Every step is one command plus what you should see. SpannerCG runs on Node.js 22.16 or later.
 
-### Install as an agent plugin (recommended for engineers)
+### Install as an agent plugin (shared Spanner mode only)
+
+> **Not for sqlite mode.** The plugins below launch the published upstream package (`npx @google-cloud/spannercg@…`), which has no sqlite backend. For the local, no-Google mode use the CLI installed from this fork (next section).
 
 If your platform team already runs a shared SpannerCG instance, install SpannerCG directly as a plugin in **Antigravity**, **Claude Code**, or **Codex**:
 
@@ -67,7 +82,7 @@ For Claude Code tool permissions and team-wide automatic repo setup, see [Use Sp
 
 ### Install the CLI (platform team and other coding agents)
 
-Platform teams onboarding repositories (`setup`, `census`, `index`, `sync`) — as well as engineers using other coding agents — should install the CLI globally:
+This is the way to install the fork, and the only way for sqlite mode. The fork is **not published to npm**, and the published `@google-cloud/spannercg` is the upstream package without sqlite: do not install it (`spannercg install` and `spannercg setup` never do). Install from a clone, which also works for platform teams onboarding repositories (`setup`, `census`, `index`, `sync`) and for engineers using other coding agents:
 
 1. Check your Node.js version:
 
@@ -83,11 +98,17 @@ Platform teams onboarding repositories (`setup`, `census`, `index`, `sync`) — 
 
    With Homebrew, run `brew install node` (or `brew upgrade node`) instead.
 
-2. Install the CLI:
+2. Install the CLI from a clone of the fork:
 
    ```bash
-   npm i -g @google-cloud/spannercg
+   git clone https://github.com/Chamoouske/spannercg.git
+   cd spannercg
+   npm ci
+   npm run build
+   npm link
    ```
+
+   `npm link` puts the `spannercg` command on your PATH and points it at this clone. Keep the clone; to update, run `git pull`, `npm ci` and `npm run build` in it. (The package keeps the name `@google-cloud/spannercg` inside `package.json`; that is only a name, it is not the upstream release.)
 
 3. Confirm that it resolves:
 
@@ -365,7 +386,7 @@ To remove the server from every agent it was installed into:
 spannercg uninstall
 ```
 
-Project graphs and your machine configuration are left untouched. To remove the CLI itself, run `npm uninstall -g @google-cloud/spannercg`.
+Project graphs and your machine configuration are left untouched. To remove the CLI itself, run `npm unlink -g @google-cloud/spannercg` (then delete the clone if you like).
 
 ### Run on local files, without Google Cloud
 

@@ -41,7 +41,7 @@ describe('global config', () => {
   it('round-trips write → read, merging over an existing file', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-gcfg-'));
     cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
-    const env = { XDG_CONFIG_HOME: dir } as NodeJS.ProcessEnv;
+    const env = { XDG_CONFIG_HOME: dir, APPDATA: dir } as NodeJS.ProcessEnv;
 
     const p = writeGlobalConfig({ project: 'p1', instance: 'i1' }, env);
     expect(p).toBe(globalConfigPath(env));
@@ -55,7 +55,7 @@ describe('global config', () => {
   it('missing/corrupt file reads as empty, never throws', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-gcfg-'));
     cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
-    const env = { XDG_CONFIG_HOME: dir } as NodeJS.ProcessEnv;
+    const env = { XDG_CONFIG_HOME: dir, APPDATA: dir } as NodeJS.ProcessEnv;
     expect(readGlobalConfig(env)).toEqual({}); // absent
     fs.mkdirSync(globalConfigDir(env), { recursive: true });
     fs.writeFileSync(globalConfigPath(env), '{ not json');
@@ -65,11 +65,12 @@ describe('global config', () => {
   it('env overrides the file (team-wide default beats the local cache)', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-gcfg-'));
     cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
-    const base = { XDG_CONFIG_HOME: dir } as NodeJS.ProcessEnv;
+    const base = { XDG_CONFIG_HOME: dir, APPDATA: dir } as NodeJS.ProcessEnv;
     writeGlobalConfig({ project: 'file-proj', instance: 'file-inst' }, base);
 
     const withEnv = {
       XDG_CONFIG_HOME: dir,
+      APPDATA: dir,
       SPANNERCG_SPANNER_PROJECT: 'env-proj',
       SPANNERCG_SPANNER_INSTANCE: 'env-inst',
       SPANNERCG_REGISTRY_DATABASE: 'env-reg',
@@ -94,7 +95,7 @@ describe('global config', () => {
   it('writeConnectionProfile clears stale keys when switching cloud <-> omni while preserving registryDatabase', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-gcfg-'));
     cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
-    const env = { XDG_CONFIG_HOME: dir } as NodeJS.ProcessEnv;
+    const env = { XDG_CONFIG_HOME: dir, APPDATA: dir } as NodeJS.ProcessEnv;
 
     writeConnectionProfile(
       { backend: 'cloud', project: 'acme-prod', instance: 'cg-prod-1' },

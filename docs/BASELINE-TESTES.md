@@ -268,7 +268,7 @@ Totalmente ignorados, não Spanner (20 arquivos): `c-fnptr-kernel-sweep`, 14 `ke
 | `mcp-roots.test.ts` | 3 | `EPERM` ao apagar diretório temporário |
 | `resolution.test.ts` | 4 | `EPERM` ao apagar diretório temporário |
 | `out-of-repo-scratch.test.ts` | 2 | sobra `spannercg-scratch-*` no `$TMPDIR` ao fim do teste (passa pelo fluxo de push ao Spanner, mas falha por limpeza no Windows) |
-| `setup-global-config.test.ts` | 2 | grava no perfil real do usuário; ver Achado 1 |
+| `setup-global-config.test.ts` | 0 | corrigido em PER-168 (antes: 2, gravava no perfil real; ver Achado 1) |
 | `architecture-guards.test.ts` | 1 | CRLF do checkout no Windows (`core.autocrlf=true`): com `README.md` e `omni-start.sh` em LF passa 11/11. Confirmado pelo TL. |
 | `extraction.test.ts` | 1 | timeout de 5 s (Kotlin multiplatform), possível lentidão |
 | `value-reference-edges.test.ts` | 1 | timeout de 5 s (Kotlin), possível lentidão |
@@ -281,7 +281,7 @@ Nenhuma dessas 31 falhas exige o Spanner. Os `EPERM` e timeouts parecem específ
 
 ## Achados
 
-1. **A suíte grava na config real do usuário (Windows)**: `setup-global-config.test.ts` passa só `XDG_CONFIG_HOME`, mas no Windows `globalConfigDir` lê `APPDATA` e, sem ele, usa `~/AppData/Roaming`. O teste cria `%APPDATA%\spannercg\config.json` (fixture: `backend: cloud`, `project: acme-dev`, `instance: cg-dev-1`). O `globalSetup` (`__tests__/helpers/vitest-global-setup.ts`) detecta, remove o arquivo e encerra com erro, então `npm test` sai com exit 1 mesmo que tudo passe. Rodar só esse arquivo reproduz as 2 falhas e o erro (verificado pelo TL). **Aviso: no Windows, rodar a suíte toca a config real do spannercg; use `USERPROFILE`/`APPDATA` em sandbox.** A correção é de código e fica fora deste PR.
+1. **A suíte gravava na config real do usuário (Windows)** (corrigido em PER-168): `setup-global-config.test.ts` passava só `XDG_CONFIG_HOME`, e sem `APPDATA` o `globalConfigDir` caía em `~/AppData/Roaming`. Agora o teste passa os dois e o `setupFiles` aponta `HOME`/`USERPROFILE` para o mesmo diretório temporário; `hermetic-home.test.ts` cobre o caso de um env vazio. Mesmo assim, ao rodar a suíte num perfil que importa, use `USERPROFILE`/`APPDATA` em sandbox.
 2. `npm test` não compila; vários testes exigem `npm run build` antes.
 3. `npm install` avisa de 30 vulnerabilidades (5 críticas) e bloqueia scripts de `esbuild` e `protobufjs`; os testes rodaram assim mesmo.
 4. A suíte roda sem Omni e sem credenciais: os testes de Spanner se ignoram sozinhos. A dependência do Spanner na linha de base é de 125 ignorados e 1 falha.

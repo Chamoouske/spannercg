@@ -24,6 +24,12 @@ spannercg-<target>/
     spannercg | spannercg.cmd   # launcher → runs the bundled Node with the app
 ```
 
+`@google-cloud/spanner` is an **optional** dependency. The bundle includes it when
+npm can install it; if it cannot, the build prints `warning: @google-cloud/spanner
+not installed; this bundle runs the sqlite profile only` on stderr and the bundle
+still works for the sqlite profile (local files, no Google Cloud). Real `npm ci`
+errors are never hidden: only npm's stdout is discarded.
+
 Targets: `darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, `win32-x64`,
 `win32-arm64`. Unix targets produce `.tar.gz` (shell launcher); Windows produces
 `.zip` (`node.exe` + a `.cmd` launcher).
@@ -33,40 +39,29 @@ scripts/build-bundle.sh linux-x64            # -> release/spannercg-linux-x64.ta
 scripts/build-bundle.sh win32-x64            # -> release/spannercg-win32-x64.zip
 ```
 
+The Node version defaults to `v24.16.0`; pass another as the second argument
+(`scripts/build-bundle.sh linux-x64 v24.16.0`) to pin a build.
+
 Because dropping better-sqlite3 left **zero native addons**, building a bundle is
-pure file-packaging — **any** target builds on **any** OS (the whole matrix builds
-on one Linux runner). Cross-compilation isn't a concern; only *run-testing* a
+pure file-packaging — **any** target builds on **any** OS. Cross-compilation isn't a concern; only *run-testing* a
 bundle needs the target platform (or emulation, e.g. `docker run --platform
 linux/amd64`).
 
-## Install channels (all deliver the same bundle)
+## Install channels
 
-1. **`curl | sh`** ([`install.sh`](install.sh)) — no Node required; ideal for a
-   fresh Linux VPS over SSH. Detects os/arch, pulls the archive from GitHub
-   Releases, symlinks `spannercg` onto PATH. Re-run to upgrade; `--uninstall` to
-   remove.
-2. **npm** ([`scripts/npm-shim.js`](scripts/npm-shim.js)) — preserves
-   `npm i -g @google-cloud/spannercg`. The main package is a tiny shim; the
-   bundles ship as per-platform `optionalDependencies`
-   (`spannercg-<target>` with `os`/`cpu`), so npm installs only the
-   matching one. The shim — run by the user's Node — execs the bundle, so the
-   real work runs on the bundled Node 24. Works even on old Node. On Windows it
-   invokes the bundled `node.exe` against the app entry directly (not the `.cmd`
-   launcher) — modern Node throws `EINVAL` when asked to spawn a `.cmd`/`.bat`.
-3. **Windows** ([`install.ps1`](install.ps1)) — `irm … | iex`; same flow as
-   install.sh (detect arch, pull the `.zip` from Releases, add to PATH).
-4. **Homebrew / Scoop** — TODO (tap + cask pointing at the Release archives).
+This fork is **not published** to npm or GitHub Releases. Build a bundle
+yourself with `scripts/build-bundle.sh` (above) and unpack the archive anywhere;
+`bin/spannercg` runs the bundled Node. The usual way to use the fork is the
+clone install in the [README](README.md#install-the-cli-platform-team-and-other-coding-agents).
 
-## Release pipeline
-
-[`.github/workflows/release.yml`](.github/workflows/release.yml) — manually
-triggered. Reads the version from `package.json`, builds every platform bundle on
-one runner, creates the GitHub Release (notes from `CHANGELOG.md`), and publishes
-the npm shim + per-platform packages. Requires the `NPM_TOKEN` repo secret.
+The one-line installers (`install.sh`, `install.ps1`), the npm shim
+(`scripts/npm-shim.js`) and a release workflow (`release.yml`) that an earlier
+version of this page described are **not in this repository**.
+[`.github/workflows/npm-publish.yml`](.github/workflows/npm-publish.yml) only
+runs on `cloudspannerecosystem/spannercg`, never on this fork.
 
 Still TODO:
+- **Release channels for the fork** — publishing the archives (GitHub Releases) and
+  a Homebrew / Scoop tap pointing at them.
 - **Code signing** — the main gap for "download & run": macOS Gatekeeper needs a
-  Developer ID + notarization; Windows needs Authenticode. Homebrew softens the
-  macOS case (handles quarantine).
-- Re-wire `npm uninstall` cleanup (the agent-config `preuninstall`) through the
-  shim — the generated main package doesn't carry it.
+  Developer ID + notarization; Windows needs Authenticode.

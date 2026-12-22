@@ -389,7 +389,7 @@ It was never indexed, or it was dropped. Change to its checkout and follow [Onbo
 
 | Option | Commands | Purpose |
 |---|---|---|
-| `--backend <cloud\|omni>`, `--endpoint <host:port>`, `--project <id>`, `--instance <id>`, `--registry-db <name>`, `--provision` | `setup`, `connect` | Non-interactive setup and connection flags for Cloud Spanner or local Spanner Omni. |
+| `--backend <sqlite\|cloud\|omni>`, `--endpoint <host:port>`, `--project <id>`, `--instance <id>`, `--registry-db <name>`, `--provision`, `--reconfigure` | `setup`, `connect` | Non-interactive setup and connection flags. `sqlite` is local files with no Google Cloud (`--no-agents` skips the agent wiring); `cloud` and `omni` are the shared Spanner modes this guide covers. |
 | `--yes` | `census`, `drop-repo` | Accept the recommended answer without prompts, for CI. |
 | `--scip PATH` | `index`, `sync` | Apply a CI-built SCIP artifact. Repeat once per compiler toolchain, or pass a directory that holds all the artifacts. |
 | `--verbose` | `index`, `sync` | Per-stage timing breakdown, for diagnosing a slow run. |

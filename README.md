@@ -397,7 +397,7 @@ spannercg setup --backend sqlite     # --no-agents skips the agent wiring
 cd <your-project> && spannercg index
 ```
 
-Each project keeps its own graph in `<project>/.spannercg/spannercg.db`; the only file shared by the machine is `registry.db` next to `config.json`. In the interactive `spannercg setup` menu this is the first (suggested) option. Switching later to Cloud Spanner or Omni asks for confirmation and leaves the local files on disk.
+Each project keeps its own graph in `<project>/.spannercg/spannercg.db`; the only file shared by the machine is `registry.db` next to `config.json` (set another path with `SPANNERCG_SQLITE_REGISTRY`). `spannercg repos`, `status` and `drop-repo` read that registry. Cross-repo `--repo` queries need a shared Spanner instance, except `status --repo`. SpannerCG refuses a `.spannercg` folder that is a symbolic link or junction, or that contains one; `spannercg uninit` removes the link itself and leaves its target alone. In the interactive `spannercg setup` menu this is the first (suggested) option. Switching later to Cloud Spanner or Omni asks for confirmation and leaves the local files on disk.
 
 ### Run locally with Spanner Omni instead of Cloud Spanner
 

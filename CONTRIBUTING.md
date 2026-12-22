@@ -23,6 +23,20 @@ sign a new one.
 This project follows
 [Google's Open Source Community Guidelines](https://opensource.google/conduct/).
 
+## Development setup
+
+You need Node.js 22.16 or later. No Google Cloud account is needed for development or for the default test run.
+
+```bash
+npm ci
+npm run build   # tests that run the CLI use dist/, so build first
+npm test        # vitest run
+```
+
+- Run the suite with a throwaway home so it can never touch your real configuration: point `HOME`, `USERPROFILE` and `APPDATA` at an empty folder first. The test setup already redirects them per worker; the sandbox is a second line of defence.
+- A few test files fail on a clean Windows checkout for reasons unrelated to your change (permission errors on cleanup, timeouts). [docs/BASELINE-TESTES.md](docs/BASELINE-TESTES.md) lists them; a change must not make that list longer.
+- The Spanner Omni integration tests need a local Docker container and are described in the [README](README.md#run-locally-with-spanner-omni-instead-of-cloud-spanner).
+
 ## Contribution process
 
 ### Code reviews

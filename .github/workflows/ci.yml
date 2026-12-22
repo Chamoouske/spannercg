@@ -61,12 +61,16 @@ jobs:
           cache: 'npm'
 
       # The Spanner SDK is an optional dependency: this job proves the sqlite
-      # path works when it is really absent.
-      - name: Install dependencies without optional ones
-        run: npm ci --omit=optional
+      # path works when it is really absent. `npm ci --omit=optional` would also
+      # drop native parts vitest needs, so install normally and remove the SDK.
+      - name: Install dependencies
+        run: npm ci
 
       - name: Build TypeScript & copy assets
         run: npm run build
+
+      - name: Remove the Spanner SDK
+        run: rm -rf node_modules/@google-cloud/spanner
 
       - name: Spanner SDK is absent
         run: node -e "try{require.resolve('@google-cloud/spanner');process.exit(1)}catch{}"

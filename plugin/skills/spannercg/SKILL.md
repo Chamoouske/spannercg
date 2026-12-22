@@ -29,5 +29,5 @@ If the current repository has neither `spannercg.json` nor `.spannercg/` and the
 
 - **Treat returned source as already read** — do not re-read the same files or re-verify graph results with grep. Reach for raw read/grep only for unindexed files (configs, docs) or details the response omitted.
 - **Check staleness warnings** — if a response flags specific files as modified or drifted since the last sync, read only those flagged files directly; trust everything else in the response.
-- **If the machine is not connected yet** — hand off to the `spannercg-setup` skill to guide the user through one-time setup.
+- **If the machine is not set up yet (no sqlite profile, no connected instance)** — hand off to the `spannercg-setup` skill to guide the user through one-time setup.
 - **Never index on the user's behalf** — if a project is not indexed, fall back to built-in tools and only mention `spannercg index` if the user asks.

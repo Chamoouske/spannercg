@@ -18,7 +18,7 @@ In shared Spanner mode you never index anything: you read graphs that the platfo
 
 ## Prerequisites
 
-- **Local files, no Google (default):** run `spannercg setup --backend sqlite`, then `spannercg index` in each project. Each project keeps its graph in `.spannercg/spannercg.db`. You need only Node.js 22.16 or later and the CLI installed [from a clone of the fork](README.md#install-the-cli-platform-team-and-other-coding-agents). Skip the Spanner prerequisites below.
+- **Local files, no Google (default):** run `spannercg setup --backend sqlite`, then `spannercg index` in each project. Each project keeps its graph in `.spannercg/spannercg.db`. You need only Node.js 22.16+ or 24+ and the CLI installed [from a clone of the fork](README.md#install-the-cli-platform-team-and-other-coding-agents). Skip the Spanner prerequisites below.
 - Shared Spanner mode only: your platform team has onboarded repos to a shared Google Cloud Spanner instance (or you have indexed repos into a local Spanner Omni container on this machine). To check, run `spannercg repos`.
 - You configured this machine once with `spannercg connect` (for a team Cloud Spanner instance) or `spannercg setup --backend omni` (for a local Spanner Omni container on `localhost:15000`). The [quick start](README.md#get-started) covers both.
 - You use an agent that supports MCP, such as Claude Code, Cursor, Codex CLI, opencode, Hermes Agent, Gemini CLI, Antigravity, or Kiro.

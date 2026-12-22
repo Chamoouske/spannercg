@@ -1,9 +1,10 @@
 ---
 name: spannercg-setup
 description: >-
-  Walk the user through one-time SpannerCG setup for this machine: check Node.js
-  and Google Cloud credentials, connect to a shared Google Cloud Spanner
-  instance, and verify live connection via `spannercg_list_repos`. Use whenever
+  Walk the user through one-time SpannerCG setup for this machine: check Node.js,
+  then set up local files with no Google Cloud (sqlite, the default), or check
+  Google Cloud credentials and connect to a shared Google Cloud Spanner
+  instance or a local Spanner Omni container, and verify the result. Use whenever
   a SpannerCG tool reports the machine is not configured or connected, or when
   the user asks to set up, connect, or reconfigure SpannerCG.
 license: MIT
@@ -11,7 +12,7 @@ license: MIT
 
 # SpannerCG one-time setup
 
-Guide the user through connecting this machine to their SpannerCG backend. Run the steps in order and stop if a prerequisite is missing.
+Guide the user through setting up this machine's SpannerCG backend. Google Cloud is never required: the local sqlite mode needs no account. Run the steps in order and stop if a prerequisite is missing.
 
 ## Step 1 — Check Node.js
 
@@ -24,8 +25,37 @@ SpannerCG requires Node.js `>= 22.16.0` (or `>= 24.0.0`). If the version is olde
 ## Step 2 — Choose the backend
 
 Ask the user which backend they are connecting to (unless they already told you):
-- **Shared Google Cloud Spanner instance** (most common for engineers — go to Step 3A).
+- **Local files, no Google Cloud (sqlite)** — the default; each project keeps its own graph on this machine. Go to Step 3S.
+- **Shared Google Cloud Spanner instance** (for engineers whose platform team runs one — go to Step 3A).
 - **Local Spanner Omni container** on this machine (no GCP project needed — go to Step 3B).
+
+## Step 3S — Local files, no Google Cloud (sqlite)
+
+No `gcloud`, Docker or credentials are needed. This plugin's MCP server launches the published upstream package, which has no sqlite backend, so use the CLI installed from a clone of the fork instead (see the SpannerCG README, "Install the CLI").
+
+1. Check that the CLI exists:
+
+   ```bash
+   spannercg --version
+   ```
+
+   If it is missing, point the user to the README install steps (`git clone https://github.com/Chamoouske/spannercg.git`, then `npm ci`, `npm run build`, `npm link`) and stop until it is installed.
+
+2. Save the profile and wire the agent's MCP server:
+
+   ```bash
+   spannercg setup --backend sqlite
+   ```
+
+   Add `--no-agents` to skip the agent wiring. In sandboxed agents, give the user this command to run once in their own terminal.
+
+3. Index the project:
+
+   ```bash
+   cd <your-project> && spannercg index
+   ```
+
+4. Ask the user to restart the agent session: agents read MCP configuration at session start. If the plugin is also installed, suggest removing it so two SpannerCG servers do not run. Then go to Step 4 (sqlite check).
 
 ## Step 3A — Connect to a shared Google Cloud Spanner instance
 
@@ -86,6 +116,8 @@ Ask the user which backend they are connecting to (unless they already told you)
 
    Pass `--endpoint <host:port>` if using a port other than `localhost:15000`.
 
-## Step 4 — Verify live reload
+## Step 4 — Verify
 
-Call `spannercg_list_repos` now. The SpannerCG MCP server watches `~/.config/spannercg/config.json` and reloads automatically on the next tool call — **no agent restart is needed**. Report the connected repositories (or note that the instance is connected and ready for repos to be indexed).
+**sqlite:** run `spannercg repos`; the indexed project must be listed. After the restart, the agent's `spannercg_explore` answers about it. Cross-repo `repo` queries need a shared Spanner instance.
+
+**Spanner or Omni — live reload:** call `spannercg_list_repos` now. The SpannerCG MCP server watches `~/.config/spannercg/config.json` and reloads automatically on the next tool call — **no agent restart is needed**. Report the connected repositories (or note that the instance is connected and ready for repos to be indexed).

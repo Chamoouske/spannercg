@@ -1,6 +1,6 @@
 # SpannerCG
 
-**A code graph for your AI agents. It runs on local files, with no Google Cloud account.** SpannerCG indexes a repo into a SQLite file inside it (`.spannercg/spannercg.db`, with full-text search) and serves that graph to your agent over MCP. Ask how something works and get the exact source, the call paths, and the blast radius in one call. You need Node.js 22.16 or later and nothing else: no `gcloud`, no Docker, no credentials, no network.
+**A code graph for your AI agents. It runs on local files, with no Google Cloud account.** SpannerCG indexes a repo into a SQLite file inside it (`.spannercg/spannercg.db`, with full-text search) and serves that graph to your agent over MCP. Ask how something works and get the exact source, the call paths, and the blast radius in one call. You need Node.js 22.16+ or 24+ and nothing else: no `gcloud`, no Docker, no credentials, no network.
 
 For a team that wants one **shared** graph, SpannerCG can also serve it from Google Cloud Spanner (cloud) or a local [Spanner Omni](#run-locally-with-spanner-omni-instead-of-cloud-spanner) container. These are options, not requirements; the `@google-cloud/spanner` SDK is an optional dependency and is never loaded in sqlite mode.
 
@@ -46,7 +46,7 @@ SpannerCG serves one shared code graph to a whole team. Which commands you run d
 
 ## Get started
 
-Every step is one command plus what you should see. SpannerCG runs on Node.js 22.16 or later.
+Every step is one command plus what you should see. SpannerCG runs on Node.js 22.16+ or 24+.
 
 ### Install as an agent plugin (shared Spanner mode only)
 

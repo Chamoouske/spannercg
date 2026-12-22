@@ -25,7 +25,7 @@ This project follows
 
 ## Development setup
 
-You need Node.js 22.16 or later. No Google Cloud account is needed for development or for the default test run.
+You need Node.js 22.16+ or 24+ (`engines` in `package.json`; 23.x is not supported). No Google Cloud account is needed for development or for the default test run.
 
 ```bash
 npm ci

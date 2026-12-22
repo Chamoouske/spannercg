@@ -150,6 +150,16 @@ describe('index and query through a linked .spannercg', () => {
     expect(fs.readFileSync(path.join(outside, 'keep.txt'), 'utf8')).toBe('k');
   }, 120000);
 
+  it('uninit with .spannercg as a dangling link removes the link', () => {
+    const gone = path.join(root, 'gone');
+    fs.mkdirSync(gone);
+    linkDir(gone, path.join(proj, '.spannercg'));
+    fs.rmSync(gone, { recursive: true });
+    const r = cli(['uninit', proj, '--force']);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(() => fs.lstatSync(path.join(proj, '.spannercg'))).toThrow();
+  }, 120000);
+
   it('uninit on a normal project still removes it', () => {
     expect(cli(['index', proj, '--quiet']).status).toBe(0);
     const r = cli(['uninit', proj, '--force']);

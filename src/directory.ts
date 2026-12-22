@@ -814,12 +814,14 @@ export function removeDirectory(projectRoot: string): void {
   const override = codeGraphDirOverrides.get(canonicalProjectKey(projectRoot));
   const codegraphDir = override ?? path.join(projectRoot, codeGraphDirName());
 
-  if (!fs.existsSync(codegraphDir)) {
+  // lstat, not existsSync: a dangling link must still be removed.
+  let lstat: fs.Stats;
+  try {
+    lstat = fs.lstatSync(codegraphDir);
+  } catch {
     return;
   }
-
   // Verify .spannercg is a real directory, not a symlink pointing elsewhere
-  const lstat = fs.lstatSync(codegraphDir);
   if (lstat.isSymbolicLink()) {
     // Only remove the symlink itself, never follow it for recursive delete
     fs.unlinkSync(codegraphDir);

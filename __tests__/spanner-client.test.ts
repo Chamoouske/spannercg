@@ -36,14 +36,14 @@ import { makeSourceProvider } from '../src/mcp/source-provider';
 
 describe('parseOmniEndpoint (table-driven validation)', () => {
   it.each([
-    ['localhost:15000', { host: 'localhost', port: 15000, normalized: 'localhost:15000', warning: undefined }],
-    ['127.0.0.1:15000', { host: '127.0.0.1', port: 15000, normalized: '127.0.0.1:15000', warning: undefined }],
-    ['127.0.0.2:15000', { host: '127.0.0.2', port: 15000, normalized: '127.0.0.2:15000', warning: undefined }],
-    ['[::1]:15000', { host: '::1', port: 15000, normalized: '[::1]:15000', warning: undefined }],
-    ['::1', { host: '::1', port: DEFAULT_OMNI_PORT, normalized: '[::1]:15000', warning: undefined }],
-    ['http://localhost:15000/', { host: 'localhost', port: 15000, normalized: 'localhost:15000', warning: undefined }],
-    ['grpc://127.0.0.1:15000', { host: '127.0.0.1', port: 15000, normalized: '127.0.0.1:15000', warning: undefined }],
-    ['localhost', { host: 'localhost', port: DEFAULT_OMNI_PORT, normalized: 'localhost:15000', warning: undefined }],
+    ['localhost:15000', { host: 'localhost', port: 15000, normalized: 'localhost:15000', warning: undefined, remote: false }],
+    ['127.0.0.1:15000', { host: '127.0.0.1', port: 15000, normalized: '127.0.0.1:15000', warning: undefined, remote: false }],
+    ['127.0.0.2:15000', { host: '127.0.0.2', port: 15000, normalized: '127.0.0.2:15000', warning: undefined, remote: false }],
+    ['[::1]:15000', { host: '::1', port: 15000, normalized: '[::1]:15000', warning: undefined, remote: false }],
+    ['::1', { host: '::1', port: DEFAULT_OMNI_PORT, normalized: '[::1]:15000', warning: undefined, remote: false }],
+    ['http://localhost:15000/', { host: 'localhost', port: 15000, normalized: 'localhost:15000', warning: undefined, remote: false }],
+    ['grpc://127.0.0.1:15000', { host: '127.0.0.1', port: 15000, normalized: '127.0.0.1:15000', warning: undefined, remote: false }],
+    ['localhost', { host: 'localhost', port: DEFAULT_OMNI_PORT, normalized: 'localhost:15000', warning: undefined, remote: false }],
   ])('accepts valid loopback endpoint %s', (input, expected) => {
     expect(parseOmniEndpoint(input)).toEqual(expected);
   });
@@ -63,9 +63,9 @@ describe('parseOmniEndpoint (table-driven validation)', () => {
     ['0.0.0.0:15000', /is a listen address/],
     ['[::]:15000', /is a listen address/],
     ['::', /is a listen address/],
-    ['10.0.0.1:15000', /local single-machine use only/],
-    ['host.docker.internal:15000', /local single-machine use only/],
-    ['omni.internal.corp:15000', /local single-machine use only/],
+    ['10.0.0.1:15000', /not a local loopback address/],
+    ['host.docker.internal:15000', /not a local loopback address/],
+    ['omni.internal.corp:15000', /not a local loopback address/],
     ['https://localhost:15000', /plaintext loopback/],
     ['http://user@localhost:15000', /URL userinfo/],
     ['localhost:15000/v1', /paths \(\/\)/],

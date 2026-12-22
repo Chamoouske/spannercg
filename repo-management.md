@@ -389,7 +389,7 @@ It was never indexed, or it was dropped. Change to its checkout and follow [Onbo
 
 | Option | Commands | Purpose |
 |---|---|---|
-| `--backend <sqlite\|cloud\|omni>`, `--endpoint <host:port>`, `--project <id>`, `--instance <id>`, `--registry-db <name>`, `--provision`, `--reconfigure` | `setup`, `connect` | Non-interactive setup and connection flags. `sqlite` is local files with no Google Cloud (`--no-agents` skips the agent wiring); `cloud` and `omni` are the shared Spanner modes this guide covers. |
+| `--backend <sqlite\|cloud\|omni>`, `--endpoint <host:port>`, `--allow-remote-endpoint`, `--project <id>`, `--instance <id>`, `--registry-db <name>`, `--provision`, `--reconfigure` | `setup`, `connect` | Non-interactive setup and connection flags. `--allow-remote-endpoint` (with `--backend omni`) accepts an Omni `--endpoint` that is not loopback; plaintext, no authentication. `sqlite` is local files with no Google Cloud (`--no-agents` skips the agent wiring); `cloud` and `omni` are the shared Spanner modes this guide covers. |
 | `--yes` | `census`, `drop-repo` | Accept the recommended answer without prompts, for CI. |
 | `--scip PATH` | `index`, `sync` | Apply a CI-built SCIP artifact. Repeat once per compiler toolchain, or pass a directory that holds all the artifacts. |
 | `--verbose` | `index`, `sync` | Per-stage timing breakdown, for diagnosing a slow run. |
@@ -399,6 +399,7 @@ It was never indexed, or it was dropped. Change to its checkout and follow [Onbo
 | `--repo NAME` | `status` | One repo's details, no checkout needed. |
 | `--port N`, `--html [FILE]` | `status` | Dashboard port; one-time HTML snapshot. |
 | `SPANNERCG_SPANNER_BACKEND`, `SPANNERCG_SPANNER_ENDPOINT`, `SPANNERCG_SPANNER_PROJECT`, `SPANNERCG_SPANNER_INSTANCE` | environment | Layer 1 connection profile for CI or scripts (`cloud` or `omni`; setting any Layer 1 variable overrides `~/.config/spannercg/config.json` completely). |
+| `SPANNERCG_SPANNER_ALLOW_REMOTE_ENDPOINT` | environment | `1` or `true`: allow a non-loopback `SPANNERCG_SPANNER_ENDPOINT` (Omni only; plaintext, no authentication). |
 | `SPANNERCG_SPANNER_DATABASE`, `SPANNERCG_REGISTRY_DATABASE`, `SPANNERCG_REGISTRY_REPO_ID` | environment | Layer 2 per-run target selectors (graph database, catalog database, and repo ID), applied atop either the env profile or `~/.config/spannercg/config.json`. |
 
 ## What's next

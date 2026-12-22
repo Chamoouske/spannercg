@@ -900,7 +900,8 @@ program
   .option('--reconfigure', 'Re-ask for the connection settings even when this machine is already configured')
   .option('--backend <backend>', 'Backend kind: "sqlite" (local files, no Google), "cloud" or "omni"')
   .option('--no-agents', 'With --backend sqlite: do not wire the MCP server into coding agents')
-  .option('--endpoint <host:port>', 'Local Spanner Omni loopback endpoint (e.g. localhost:15000)')
+  .option('--endpoint <host:port>', 'Spanner Omni endpoint (e.g. localhost:15000); loopback unless --allow-remote-endpoint')
+  .option('--allow-remote-endpoint', 'With --backend omni: accept a non-loopback --endpoint. Plaintext, no authentication: trusted networks only')
   .option('--project <id>', 'Google Cloud project id (for --backend cloud)')
   .option('--instance <id>', 'Google Cloud Spanner instance id (for --backend cloud)')
   .option('--registry-db <name>', 'Catalog database name (default: codegraph-registry)')
@@ -909,6 +910,7 @@ program
     reconfigure?: boolean;
     backend?: string;
     endpoint?: string;
+    allowRemoteEndpoint?: boolean;
     project?: string;
     instance?: string;
     registryDb?: string;
@@ -1022,6 +1024,7 @@ program
           await runInstaller();
         },
         endpoint: opts.endpoint,
+        allowRemoteEndpoint: opts.allowRemoteEndpoint,
         registryDatabase: opts.registryDb,
         reconfigure: opts.reconfigure,
         nonInteractive,

@@ -12,7 +12,8 @@
  * Configures THIS MACHINE for local single-machine Spanner Omni (loopback
  * gRPC on `localhost:15000` by default). Makes zero `gcloud` calls and
  * requires no Google Cloud credentials:
- *  1. Validates the loopback endpoint via `parseOmniEndpoint`.
+ *  1. Validates the endpoint via `parseOmniEndpoint` (loopback only, unless
+ *     the user passed `--allow-remote-endpoint`).
  *  2. Probes `/grpc.health.v1.Health/Check`, polling every 1s for up to 20s
  *     when the container is still warming up (`NOT_SERVING`).
  *  3. On unreachable endpoint, prints a copy-pastable `docker run` command
@@ -57,6 +58,8 @@ export interface SetupCliFlags {
   registryDb?: string;
   reconfigure?: boolean;
   provision?: boolean;
+  /** Opt in to an Omni endpoint that is not loopback (plaintext, no auth). */
+  allowRemoteEndpoint?: boolean;
 }
 
 export type SetupFlagValidation =
@@ -80,11 +83,11 @@ export function validateSetupFlags(flags: SetupCliFlags): SetupFlagValidation {
   );
   const hasEndpoint = Boolean(flags.endpoint?.trim());
 
-  if (backend === 'sqlite' && (hasCloudFlags || hasEndpoint || flags.registryDb?.trim())) {
+  if (backend === 'sqlite' && (hasCloudFlags || hasEndpoint || flags.allowRemoteEndpoint || flags.registryDb?.trim())) {
     return {
       ok: false,
       error:
-        'Cannot combine --backend sqlite with Google Cloud or Omni flags (--project, --instance, --provision, --endpoint, --registry-db). ' +
+        'Cannot combine --backend sqlite with Google Cloud or Omni flags (--project, --instance, --provision, --endpoint, --allow-remote-endpoint, --registry-db). ' +
         'The local sqlite backend needs none of them.',
     };
   }
@@ -95,6 +98,12 @@ export function validateSetupFlags(flags: SetupCliFlags): SetupFlagValidation {
       error:
         'Cannot combine --backend omni with Cloud flags (--project, --instance, --provision). ' +
         'Local Spanner Omni uses synthetic project="default" and instance="default" automatically.',
+    };
+  }
+  if (flags.allowRemoteEndpoint && backend !== 'omni' && !hasEndpoint) {
+    return {
+      ok: false,
+      error: '--allow-remote-endpoint only applies to Spanner Omni: use it with --backend omni and --endpoint <host:port>.',
     };
   }
   if (backend === 'cloud' && hasEndpoint) {
@@ -116,7 +125,9 @@ export function validateSetupFlags(flags: SetupCliFlags): SetupFlagValidation {
 
   if (backend === 'omni' || hasEndpoint) {
     try {
-      parseOmniEndpoint(flags.endpoint?.trim() || DEFAULT_OMNI_ENDPOINT);
+      parseOmniEndpoint(flags.endpoint?.trim() || DEFAULT_OMNI_ENDPOINT, {
+        allowRemote: flags.allowRemoteEndpoint === true,
+      });
     } catch (err) {
       return {
         ok: false,
@@ -162,13 +173,15 @@ export interface OmniSetupDeps {
   prompt: OmniPrompter;
   readConfig(): GlobalSpannerConfig;
   writeProfile(profile: SpannerConnectionProfile, opts?: { registryDatabase?: string }): string;
-  checkHealth?(endpoint: string, timeoutMs?: number): Promise<OmniHealthResult>;
+  checkHealth?(endpoint: string, opts?: number | { timeoutMs?: number; allowRemote?: boolean }): Promise<OmniHealthResult>;
   bootstrapRegistry?(coords: RegistryConfig): Promise<{ repoCount: number }>;
   installAgents?: () => Promise<void>;
   sleep?(ms: number): Promise<void>;
   startupWaitMs?: number;
   pollIntervalMs?: number;
   endpoint?: string;
+  /** Opt in to a non-loopback endpoint (`--allow-remote-endpoint`). Never inherited from an older run for a different endpoint. */
+  allowRemoteEndpoint?: boolean;
   registryDatabase?: string;
   reconfigure?: boolean;
   nonInteractive?: boolean;
@@ -273,7 +286,9 @@ export async function runOmniSetup(deps: OmniSetupDeps): Promise<OmniSetupResult
 
   if (askCoords) {
     const typedEndpoint = await prompt.text({
-      message: 'Local Spanner Omni endpoint (loopback host:port)',
+      message: deps.allowRemoteEndpoint
+        ? 'Spanner Omni endpoint (host:port)'
+        : 'Local Spanner Omni endpoint (loopback host:port)',
       initialValue: rawEndpoint,
       placeholder: DEFAULT_OMNI_ENDPOINT,
     });
@@ -291,10 +306,15 @@ export async function runOmniSetup(deps: OmniSetupDeps): Promise<OmniSetupResult
     }
   }
 
-  // 1 · Validate loopback endpoint before touching the network.
+  // 1 · Validate the endpoint before touching the network. A remote host needs the
+  // explicit opt-in: from this run's flag, or from the saved one when the SAME
+  // saved endpoint is kept.
+  const allowRemote =
+    deps.allowRemoteEndpoint === true ||
+    (existing.allowRemoteEndpoint === true && rawEndpoint === existing.endpoint);
   let parsed: ReturnType<typeof parseOmniEndpoint>;
   try {
-    parsed = parseOmniEndpoint(rawEndpoint);
+    parsed = parseOmniEndpoint(rawEndpoint, { allowRemote });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     prompt.error(message);
@@ -303,13 +323,20 @@ export async function runOmniSetup(deps: OmniSetupDeps): Promise<OmniSetupResult
   const normalizedEndpoint = parsed.normalized;
 
   // 2 · Probe /grpc.health.v1.Health/Check, polling every 1s up to 20s on NOT_SERVING.
-  const health = await prompt.task(`Checking local Spanner Omni at ${normalizedEndpoint}…`, async () => {
-    let current = await checkHealth(normalizedEndpoint);
+  if (parsed.remote) {
+    prompt.info(
+      `Remote endpoint ${normalizedEndpoint}: the connection is plaintext (no TLS) and has no authentication. ` +
+      'Use it only on a network you trust.'
+    );
+  }
+  const health = await prompt.task(`Checking Spanner Omni at ${normalizedEndpoint}…`, async () => {
+    const probe = () => checkHealth(normalizedEndpoint, { allowRemote: parsed.remote });
+    let current = await probe();
     let waited = 0;
     while (!current.ok && current.status === 'NOT_SERVING' && waited < startupWaitMs) {
       await sleep(pollIntervalMs);
       waited += pollIntervalMs;
-      current = await checkHealth(normalizedEndpoint);
+      current = await probe();
     }
     return current;
   });
@@ -326,6 +353,13 @@ export async function runOmniSetup(deps: OmniSetupDeps): Promise<OmniSetupResult
         endpoint: normalizedEndpoint,
         message: notReadyMsg,
       };
+    }
+    if (parsed.remote) {
+      const remoteMessage =
+        `${health.message}\n\nCheck that Spanner Omni is running on ${normalizedEndpoint}, listens on a reachable address (not only 127.0.0.1) ` +
+        'and that no firewall blocks the port, then re-run `spannercg setup`.';
+      prompt.error(remoteMessage);
+      return { status: 'unreachable', endpoint: normalizedEndpoint, message: health.message };
     }
     const dockerCommand = formatOmniDockerRunCommand();
     const portNote =
@@ -352,6 +386,7 @@ export async function runOmniSetup(deps: OmniSetupDeps): Promise<OmniSetupResult
     instance: 'default',
     database: registryDatabase,
     endpoint: normalizedEndpoint,
+    ...(parsed.remote ? { allowRemoteEndpoint: true } : {}),
   };
   let repoCount = 0;
   try {
@@ -374,6 +409,7 @@ export async function runOmniSetup(deps: OmniSetupDeps): Promise<OmniSetupResult
   const config: GlobalSpannerConfig = {
     backend: 'omni' as SpannerBackendKind,
     endpoint: normalizedEndpoint,
+    ...(parsed.remote ? { allowRemoteEndpoint: true } : {}),
     registryDatabase,
   };
   const omniProfile: SpannerConnectionProfile = {
@@ -381,6 +417,7 @@ export async function runOmniSetup(deps: OmniSetupDeps): Promise<OmniSetupResult
     endpoint: normalizedEndpoint,
     project: 'default',
     instance: 'default',
+    ...(parsed.remote ? { allowRemoteEndpoint: true as const } : {}),
   };
   const configPath = deps.writeProfile(omniProfile, { registryDatabase });
 

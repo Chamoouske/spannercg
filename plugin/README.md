@@ -2,6 +2,8 @@
 
 **One shared code graph for your whole team, served from Google Cloud Spanner.**
 
+> **Shared Spanner mode only.** The plugin launches the published upstream package (`npx @google-cloud/spannercg@…`), which has no sqlite backend. For the local, no-Google mode, install the CLI from a clone of this fork instead: see the [README](../README.md#install-the-cli-platform-team-and-other-coding-agents).
+
 This plugin connects your AI coding agent (Antigravity, Claude Code, Codex, or any [Agent Plugins](https://agent-plugins.org)–compatible client) to SpannerCG over MCP. Ask how a feature works, trace call paths across functions and dynamic dispatch, or check blast radius before editing — in one call, for repositories you cloned and repositories you never checked out.
 
 ## What's included

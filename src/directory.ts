@@ -173,6 +173,15 @@ export function unsafeDataDirReason(projectRoot: string): string | null {
   return null;
 }
 
+/** Whether the in-tree data directory is itself a symlink or junction (see removeDirectory). */
+export function isDataDirLink(projectRoot: string): boolean {
+  try {
+    return fs.lstatSync(path.join(projectRoot, codeGraphDirName())).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Get the .spannercg directory path for a project.
  * Throws when the in-tree data directory is a link or escapes the project

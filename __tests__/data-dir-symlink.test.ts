@@ -140,6 +140,23 @@ describe('index and query through a linked .spannercg', () => {
     expect(fs.readdirSync(outside)).toEqual(['victim.txt']);
   }, 120000);
 
+  it('uninit with .spannercg as a link removes the link and keeps its target', () => {
+    fs.writeFileSync(path.join(outside, 'keep.txt'), 'k');
+    linkDir(outside, path.join(proj, '.spannercg'));
+    const r = cli(['uninit', proj, '--force']);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout + r.stderr).not.toMatch(/not initialized/);
+    expect(fs.existsSync(path.join(proj, '.spannercg'))).toBe(false);
+    expect(fs.readFileSync(path.join(outside, 'keep.txt'), 'utf8')).toBe('k');
+  }, 120000);
+
+  it('uninit on a normal project still removes it', () => {
+    expect(cli(['index', proj, '--quiet']).status).toBe(0);
+    const r = cli(['uninit', proj, '--force']);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(fs.existsSync(path.join(proj, '.spannercg'))).toBe(false);
+  }, 120000);
+
   it('a normal project still indexes and answers', () => {
     const i = cli(['index', proj, '--quiet']);
     expect(i.status, i.stdout + i.stderr).toBe(0);

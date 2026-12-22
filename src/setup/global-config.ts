@@ -25,7 +25,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { backupWithoutOverwrite, parseJsonText } from '../utils/json-file';
-import type { ProfileBackendKind, SpannerConnectionProfile } from '../db/connection-profile';
+import { isAllowRemoteEnv, type ProfileBackendKind, type SpannerConnectionProfile } from '../db/connection-profile';
 
 export interface GlobalSpannerConfig {
   backend?: ProfileBackendKind;
@@ -36,6 +36,8 @@ export interface GlobalSpannerConfig {
   /** Local Spanner Omni endpoint (host:port on loopback, e.g. localhost:15000).
    *  Absent for Google Cloud Spanner via ADC. Coordinates only; NEVER credentials. */
   endpoint?: string;
+  /** Explicit opt-in for a non-loopback `endpoint` (plaintext, no auth). Only with `backend: 'omni'`. */
+  allowRemoteEndpoint?: boolean;
   /** SQLite registry file (absolute path); only with `backend: 'sqlite'`. */
   registryPath?: string;
 }
@@ -75,6 +77,7 @@ export function readGlobalConfig(env: NodeJS.ProcessEnv = process.env): GlobalSp
         instance: typeof c.instance === 'string' ? c.instance : undefined,
         registryDatabase: typeof c.registryDatabase === 'string' ? c.registryDatabase : undefined,
         endpoint: typeof c.endpoint === 'string' ? c.endpoint : undefined,
+        allowRemoteEndpoint: c.allowRemoteEndpoint === true ? true : undefined,
         registryPath: typeof c.registryPath === 'string' ? c.registryPath : undefined,
       };
     }
@@ -121,14 +124,18 @@ export function writeGlobalConfig(next: GlobalSpannerConfig, env: NodeJS.Process
     delete rawExisting.project;
     delete rawExisting.instance;
     delete rawExisting.endpoint;
+    delete rawExisting.allowRemoteEndpoint;
     delete rawExisting.graphPath; // leftover from earlier versions: the graph is per project
   } else if (next.backend === 'omni') {
     delete rawExisting.project;
     delete rawExisting.instance;
     delete rawExisting.graphPath;
     delete rawExisting.registryPath;
+    // The opt-in belongs to one endpoint: a new omni write never inherits it.
+    delete rawExisting.allowRemoteEndpoint;
   } else if (next.backend === 'cloud' || (next.instance !== undefined && next.endpoint === undefined)) {
     delete rawExisting.endpoint;
+    delete rawExisting.allowRemoteEndpoint;
     delete rawExisting.graphPath;
     delete rawExisting.registryPath;
     if ('project' in next && next.project === undefined) {
@@ -147,10 +154,12 @@ export function writeGlobalConfig(next: GlobalSpannerConfig, env: NodeJS.Process
     delete merged.project;
     delete merged.instance;
     delete merged.endpoint;
+    delete merged.allowRemoteEndpoint;
     delete merged.graphPath;
   } else if (merged.backend === 'cloud' || merged.backend === 'omni') {
     delete merged.graphPath;
     delete merged.registryPath;
+    if (merged.backend === 'cloud') delete merged.allowRemoteEndpoint;
   }
   // Drop undefined so the file stays clean.
   const clean = Object.fromEntries(Object.entries(merged).filter(([, v]) => v !== undefined));
@@ -188,6 +197,7 @@ export function writeConnectionProfile(
       {
         backend: 'omni',
         endpoint: profile.endpoint,
+        ...(profile.allowRemoteEndpoint ? { allowRemoteEndpoint: true } : {}),
         ...regOpt,
       },
       env
@@ -222,6 +232,11 @@ export function resolveGlobalDefault(env: NodeJS.ProcessEnv = process.env): Glob
     instance: env.SPANNERCG_SPANNER_INSTANCE ?? file.instance,
     registryDatabase: env.SPANNERCG_REGISTRY_DATABASE ?? file.registryDatabase,
     endpoint: env.SPANNERCG_SPANNER_ENDPOINT ?? file.endpoint,
+    // The opt-in follows the endpoint it was given for: an env endpoint is
+    // allowed only by the env opt-in, never by the file's.
+    allowRemoteEndpoint: env.SPANNERCG_SPANNER_ENDPOINT
+      ? isAllowRemoteEnv(env) || undefined
+      : file.allowRemoteEndpoint,
     registryPath: env.SPANNERCG_SQLITE_REGISTRY ?? file.registryPath,
   };
 }

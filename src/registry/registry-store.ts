@@ -96,6 +96,7 @@ export interface RegistryConfig {
   /** Default follows the design convention. */
   database?: string;
   endpoint?: string;
+  allowRemoteEndpoint?: boolean;
 }
 
 export interface RegistryFileBundle {

@@ -135,9 +135,11 @@ export interface SpannerStoreOptions {
   instance: string;
   /** Database id, e.g. `cg-myrepo-1a2b3c4d`. */
   database: string;
-  /** Local Spanner Omni endpoint (`host:port` on loopback, e.g. `localhost:15000`).
-   *  Connects PLAINTEXT with no credentials — local loopback only. */
+  /** Spanner Omni endpoint (`host:port`, e.g. `localhost:15000`). Connects PLAINTEXT
+   *  with no credentials; loopback only unless `allowRemoteEndpoint` is set. */
   endpoint?: string;
+  /** Explicit opt-in for a non-loopback `endpoint`. */
+  allowRemoteEndpoint?: boolean;
 }
 
 /**

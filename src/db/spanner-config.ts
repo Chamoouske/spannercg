@@ -43,9 +43,11 @@ export interface SpannerBackendConfig {
   instance: string;
   /** Database id for this repo's graph. */
   database: string;
-  /** Local Spanner Omni endpoint (host:port on loopback, e.g. localhost:15000).
-   *  Plaintext, credential-free; for local single-machine Omni only. */
+  /** Spanner Omni endpoint (host:port, e.g. localhost:15000). Loopback unless
+   *  `allowRemoteEndpoint` is set. Plaintext, credential-free. */
   endpoint?: string;
+  /** Explicit opt-in for a non-loopback `endpoint`. */
+  allowRemoteEndpoint?: boolean;
 }
 
 /**
@@ -165,6 +167,7 @@ export interface RegistryBackendConfig {
   instance: string;
   database?: string;
   endpoint?: string;
+  allowRemoteEndpoint?: boolean;
   repoId: string;
 }
 

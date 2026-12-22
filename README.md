@@ -439,6 +439,20 @@ To run SpannerCG entirely on your own machine without a Google Cloud project, `g
    - **Note on `drop-repo` with Spanner Omni:** Because Spanner Omni executes `DropDatabase` lazily in the background, `spannercg drop-repo` verifies that the wiped database is clean and retains an empty database shell (`graph: verified clean (<db> — empty database shell kept for re-index on Omni)`) so an immediate `spannercg index` on the same repo can re-index cleanly without racing a background drop.
    - **Note for SpannerCG contributors:** Running the `*-omni.test.ts` integration suites against a local container (`SPANNERCG_OMNI_ENDPOINT=127.0.0.1:15000`) creates and drops only run-scoped temporary databases (`cg-*`) in `afterAll`, leaving your local `codegraph-registry` and indexed repos untouched.
 
+#### Spanner Omni on another machine (explicit opt-in)
+
+By default `--endpoint` accepts only `localhost`, `127.0.0.0/8` and `::1`. To use an Omni server that runs on another host of your network, add `--allow-remote-endpoint`:
+
+```bash
+spannercg setup --backend omni --endpoint omni.lan:15000 --allow-remote-endpoint
+```
+
+The opt-in is saved next to the endpoint as `"allowRemoteEndpoint": true` in `config.json`, and only for that endpoint: a later `setup` with a different remote host needs the flag again. For scripts and CI, set `SPANNERCG_SPANNER_ALLOW_REMOTE_ENDPOINT=1` together with `SPANNERCG_SPANNER_BACKEND=omni` and `SPANNERCG_SPANNER_ENDPOINT`.
+
+> **Security:** the connection is plaintext gRPC with no TLS and no authentication. Anyone who can reach the port can read and write your graphs. Use it only on a network you trust (a VPN or a private LAN). To avoid the opt-in altogether, forward the port over SSH (`ssh -L 15000:localhost:15000 <host>`) and keep `--endpoint localhost:15000`.
+
+`0.0.0.0` and `::` (listen addresses), `https://`, user info (`user@host`) and paths are refused even with the flag. The host must accept a connection from this machine; `setup` checks its health before it saves anything.
+
 ## Documentation
 
 The quick start above covers the main path. The guides cover the rest:

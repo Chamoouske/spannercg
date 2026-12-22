@@ -8,12 +8,13 @@
 
 /**
  * Discriminated-union connection profile (`cloud`, `omni` or `sqlite`),
- * loopback-only Omni endpoint validation, and two-layer configuration
+ * Omni endpoint validation (loopback by default, remote only with an explicit opt-in), and two-layer configuration
  * resolution (All-from-Env OR All-from-File for Layer 1 connection identity;
  * per-run target selectors in Layer 2).
  */
 
 import * as fs from 'fs';
+import * as net from 'net';
 import * as path from 'path';
 import { globalConfigDir, globalConfigPath } from '../setup/global-config';
 
@@ -34,6 +35,8 @@ export type SpannerConnectionProfile =
       readonly endpoint: string;
       readonly project: 'default';
       readonly instance: 'default';
+      /** Explicit opt-in: `endpoint` is NOT loopback (plaintext, no auth). Only set when remote. */
+      readonly allowRemoteEndpoint?: true;
     }
   | {
       /**
@@ -121,6 +124,8 @@ export interface ParsedOmniEndpoint {
   readonly host: string;
   readonly port: number;
   readonly normalized: string;
+  /** True when the host is not loopback (only possible with `allowRemote`). */
+  readonly remote: boolean;
   readonly portWarning?: string;
   readonly warning?: string;
 }
@@ -151,14 +156,36 @@ function isUnspecifiedListenHost(host: string): boolean {
   return host === '0.0.0.0' || host === '::' || /^0(:0){7}$/.test(host);
 }
 
+/** Env var that opts in to a non-loopback Omni endpoint (`1` or `true`). */
+export const ALLOW_REMOTE_ENDPOINT_ENV = 'SPANNERCG_SPANNER_ALLOW_REMOTE_ENDPOINT';
+
+export function isAllowRemoteEnv(env: NodeJS.ProcessEnv): boolean {
+  const v = env[ALLOW_REMOTE_ENDPOINT_ENV]?.trim().toLowerCase();
+  return v === '1' || v === 'true';
+}
+
+/** A DNS name (RFC 1123 labels) or a dotted IPv4 that is not a listen/broadcast address. */
+function isValidRemoteName(host: string): boolean {
+  if (host.length > 253) return false;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (v4) {
+    const parts = v4.slice(1).map(Number);
+    if (parts.some((n) => n > 255)) return false;
+    return parts[0] !== 0 && host !== '255.255.255.255';
+  }
+  return host.split('.').every((l) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(l));
+}
+
 /**
- * Parse and validate a local Spanner Omni gRPC endpoint.
+ * Parse and validate a Spanner Omni gRPC endpoint.
  *
  * Accepts `host:port`, `[ipv6]:port`, bare `host` (default port 15000), and
  * `http://` or `grpc://` prefixes with an optional single trailing `/`.
- * Restricts hosts to local loopback (`localhost`, `127.0.0.0/8`, or `::1`).
+ * Hosts are restricted to local loopback (`localhost`, `127.0.0.0/8`, or `::1`)
+ * unless `opts.allowRemote` is set. Even then the connection is plaintext with
+ * no credentials; `0.0.0.0` / `::`, userinfo, paths and `https://` stay refused.
  */
-export function parseOmniEndpoint(raw: string): ParsedOmniEndpoint {
+export function parseOmniEndpoint(raw: string, opts?: { allowRemote?: boolean }): ParsedOmniEndpoint {
   if (typeof raw !== 'string' || !raw.trim()) {
     throw new SpannerConfigError(
       'Spanner Omni endpoint cannot be empty (expected local host:port, e.g. localhost:15000).'
@@ -193,8 +220,10 @@ export function parseOmniEndpoint(raw: string): ParsedOmniEndpoint {
 
   let rawHost: string;
   let portStr: string | undefined;
+  let bracketed = false;
 
   if (s.startsWith('[')) {
+    bracketed = true;
     const m = /^\[([^\]]+)\](?::(.*))?$/.exec(s);
     if (!m) {
       throw new SpannerConfigError(
@@ -235,11 +264,31 @@ export function parseOmniEndpoint(raw: string): ParsedOmniEndpoint {
     isIpv6Loopback(rawHost);
 
   if (!isAllowedLoopback) {
-    throw new SpannerConfigError(
-      `Invalid Spanner Omni endpoint "${raw}": host "${rawHost}" is not a local loopback address. ` +
-      'Spanner Omni in SpannerCG is supported for local single-machine use only (localhost, 127.0.0.0/8, or ::1). ' +
-      'For shared or remote deployments, use Google Cloud Spanner.'
-    );
+    if (!opts?.allowRemote) {
+      throw new SpannerConfigError(
+        `Invalid Spanner Omni endpoint "${raw}": host "${rawHost}" is not a local loopback address. ` +
+        'By default Spanner Omni in SpannerCG connects to localhost, 127.0.0.0/8 or ::1 only. ' +
+        'To use another machine, opt in explicitly (spannercg setup --backend omni --endpoint <host:port> --allow-remote-endpoint, ' +
+        `or ${ALLOW_REMOTE_ENDPOINT_ENV}=1); the connection is plaintext with no authentication, so use it only on a network you trust. ` +
+        'For shared or remote deployments with authentication, use Google Cloud Spanner.'
+      );
+    }
+    if (rawHost.includes(':')) {
+      if (!bracketed) {
+        throw new SpannerConfigError(
+          `Invalid Spanner Omni endpoint "${raw}": write a remote IPv6 address in brackets, e.g. [2001:db8::1]:15000.`
+        );
+      }
+      if (rawHost.includes('%') || !net.isIPv6(rawHost) || /^0(:0){0,7}$/.test(rawHost)) {
+        throw new SpannerConfigError(
+          `Invalid IPv6 Spanner Omni endpoint "${raw}": expected a plain IPv6 address such as [2001:db8::1]:15000.`
+        );
+      }
+    } else if (bracketed || !isValidRemoteName(rawHost)) {
+      throw new SpannerConfigError(
+        `Invalid Spanner Omni endpoint "${raw}": "${rawHost}" is not a valid host name or IPv4 address.`
+      );
+    }
   }
 
   let port = DEFAULT_OMNI_PORT;
@@ -259,7 +308,7 @@ export function parseOmniEndpoint(raw: string): ParsedOmniEndpoint {
   }
 
   const host = isIpv6Loopback(rawHost) ? '::1' : rawHost;
-  const normalized = host === '::1' ? `[::1]:${port}` : `${host}:${port}`;
+  const normalized = host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`;
 
   let portWarning: string | undefined;
   if (port === 5432) {
@@ -272,6 +321,7 @@ export function parseOmniEndpoint(raw: string): ParsedOmniEndpoint {
     host,
     port,
     normalized,
+    remote: !isAllowedLoopback,
     ...(portWarning ? { portWarning, warning: portWarning } : {}),
   };
 }
@@ -350,13 +400,14 @@ export function resolveConnectionProfile(
           `SPANNERCG_SPANNER_INSTANCE="${envInstance}" cannot be used with SPANNERCG_SPANNER_BACKEND=omni (Spanner Omni uses fixed instance "default").`
         );
       }
-      const parsed = parseOmniEndpoint(envEndpoint ?? DEFAULT_OMNI_ENDPOINT);
+      const parsed = parseOmniEndpoint(envEndpoint ?? DEFAULT_OMNI_ENDPOINT, { allowRemote: isAllowRemoteEnv(env) });
       return {
         profile: {
           backend: 'omni',
           endpoint: parsed.normalized,
           project: 'default',
           instance: 'default',
+          ...(parsed.remote ? { allowRemoteEndpoint: true as const } : {}),
         },
         source: 'env',
         ...(envRegistryDb ? { registryDatabase: envRegistryDb } : {}),
@@ -467,7 +518,9 @@ export function resolveConnectionProfile(
         `Malformed Spanner Omni config in ${cfgPath}: instance "${rawInstance}" must be omitted or "default". Run \`spannercg setup --reconfigure\`.`
       );
     }
-    const parsed = parseOmniEndpoint(rawEndpoint ?? DEFAULT_OMNI_ENDPOINT);
+    const parsed = parseOmniEndpoint(rawEndpoint ?? DEFAULT_OMNI_ENDPOINT, {
+      allowRemote: rawObj.allowRemoteEndpoint === true,
+    });
     const registryDatabase = envRegistryDb || fileRegistryDb || undefined;
     return {
       profile: {
@@ -475,6 +528,7 @@ export function resolveConnectionProfile(
         endpoint: parsed.normalized,
         project: 'default',
         instance: 'default',
+        ...(parsed.remote ? { allowRemoteEndpoint: true as const } : {}),
       },
       source: 'file',
       ...(registryDatabase ? { registryDatabase } : {}),
@@ -509,6 +563,8 @@ export interface SpannerCoordsLike {
   project?: string | null;
   instance?: string | null;
   endpoint?: string | null;
+  /** Opt-in for a non-loopback Omni endpoint. Ignored for a loopback one. */
+  allowRemoteEndpoint?: boolean | null;
   registryPath?: string | null;
 }
 
@@ -553,12 +609,15 @@ export function toConnectionProfile(cfg: SpannerCoordsLike): SpannerConnectionPr
         `Spanner Omni uses fixed instance "default" (received "${cfg.instance}").`
       );
     }
-    const parsed = parseOmniEndpoint(cfg.endpoint ?? DEFAULT_OMNI_ENDPOINT);
+    const parsed = parseOmniEndpoint(cfg.endpoint ?? DEFAULT_OMNI_ENDPOINT, {
+      allowRemote: cfg.allowRemoteEndpoint === true,
+    });
     return {
       backend: 'omni',
       endpoint: parsed.normalized,
       project: 'default',
       instance: 'default',
+      ...(parsed.remote ? { allowRemoteEndpoint: true as const } : {}),
     };
   }
   if (!cfg.instance) {
@@ -585,6 +644,7 @@ export function fromConnectionProfile(
   instance: string;
   database?: string;
   endpoint?: string;
+  allowRemoteEndpoint?: true;
 } {
   if (profile.backend === 'sqlite') {
     throw new SpannerConfigError(
@@ -598,6 +658,7 @@ export function fromConnectionProfile(
       instance: 'default',
       ...(database !== undefined ? { database } : {}),
       endpoint: profile.endpoint,
+      ...(profile.allowRemoteEndpoint ? { allowRemoteEndpoint: true as const } : {}),
     };
   }
   return {
@@ -687,6 +748,7 @@ export function parsePushWorkerProfile(raw: string | undefined): SpannerConnecti
     project: typeof obj.project === 'string' ? obj.project : undefined,
     instance: typeof obj.instance === 'string' ? obj.instance : undefined,
     endpoint: typeof obj.endpoint === 'string' ? obj.endpoint : undefined,
+    allowRemoteEndpoint: obj.allowRemoteEndpoint === true,
     registryPath: typeof obj.registryPath === 'string' ? obj.registryPath : undefined,
   });
 }

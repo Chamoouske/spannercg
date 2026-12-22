@@ -82,7 +82,7 @@ export function authErrorHint(err: unknown): string | null {
 /** Pure classification of a Spanner/auth failure into user guidance. */
 export function classifySpannerError(
   err: unknown,
-  cfg: { backend?: SpannerBackendKind; gcpProjectId?: string; instance: string; database?: string; endpoint?: string }
+  cfg: { backend?: SpannerBackendKind; gcpProjectId?: string; instance: string; database?: string; endpoint?: string; allowRemoteEndpoint?: boolean }
 ): string {
   const isOmni = isOmniConfig(cfg);
   if (!isOmni) {

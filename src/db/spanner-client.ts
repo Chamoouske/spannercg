@@ -18,9 +18,10 @@
  * place in SpannerCG that imports `@google-cloud/spanner` and configures the
  * underlying `google-gax` / `@grpc/grpc-js` transport directly when
  * `profile.backend === 'omni'`:
- *   1. Loopback-only endpoint validation (`parseOmniEndpoint`) restricting
- *      plaintext connections to `localhost`, `127.0.0.0/8`, or `::1`
- *      (default port `15000`).
+ *   1. Endpoint validation (`parseOmniEndpoint`) restricting plaintext
+ *      connections to `localhost`, `127.0.0.0/8`, or `::1` (default port
+ *      `15000`), unless the profile carries the explicit
+ *      `allowRemoteEndpoint` opt-in.
  *   2. Plaintext gRPC credentials (`grpc.credentials.createInsecure()`), which
  *      bypass Google Application Default Credentials (ADC) and OAuth token
  *      exchange completely for local unauthenticated Omni containers.
@@ -285,22 +286,23 @@ function decodeHealthCheckResponse(buf: Buffer): number {
 }
 
 /**
- * Execute a single `/grpc.health.v1.Health/Check` unary RPC against a local
+ * Execute a single `/grpc.health.v1.Health/Check` unary RPC against a
  * Spanner Omni endpoint with a bounded deadline (default 5s).
  */
 export async function checkOmniHealth(
   endpointRaw: string,
-  opts?: number | { timeoutMs?: number }
+  opts?: number | { timeoutMs?: number; allowRemote?: boolean }
 ): Promise<OmniHealthResult> {
-  const parsed = parseOmniEndpoint(endpointRaw);
+  const parsed = parseOmniEndpoint(endpointRaw, {
+    allowRemote: typeof opts === 'object' && opts?.allowRemote === true,
+  });
   const timeoutMs =
     typeof opts === 'number'
       ? opts
       : opts?.timeoutMs ?? DEFAULT_OMNI_HEALTH_TIMEOUT_MS;
   const grpc = loadGrpc();
 
-  const target = parsed.host === '::1' ? `[::1]:${parsed.port}` : `${parsed.host}:${parsed.port}`;
-  const client = new grpc.Client(target, grpc.credentials.createInsecure(), {
+  const client = new grpc.Client(parsed.normalized, grpc.credentials.createInsecure(), {
     'grpc.enable_http_proxy': 0,
   });
 
@@ -443,13 +445,13 @@ export async function checkOmniHealth(
  * Invalidate the process-level Omni health cache (all endpoints when `endpointRaw`
  * is omitted, or a single normalized `(host, port)`).
  */
-export function invalidateOmniHealthCache(endpointRaw?: string): void {
+export function invalidateOmniHealthCache(endpointRaw?: string, allowRemote?: boolean): void {
   if (!endpointRaw) {
     healthyEndpoints.clear();
     inFlightHealthChecks.clear();
     return;
   }
-  const { normalized } = parseOmniEndpoint(endpointRaw);
+  const { normalized } = parseOmniEndpoint(endpointRaw, { allowRemote });
   healthyEndpoints.delete(normalized);
   inFlightHealthChecks.delete(normalized);
 }
@@ -464,10 +466,11 @@ export function invalidateOmniHealthCache(endpointRaw?: string): void {
  */
 export async function ensureOmniHealthy(
   endpointRaw: string,
-  opts?: number | { timeoutMs?: number; force?: boolean }
+  opts?: number | { timeoutMs?: number; force?: boolean; allowRemote?: boolean }
 ): Promise<OmniHealthResult> {
   const normalizedOpts = typeof opts === 'number' ? { timeoutMs: opts } : opts;
-  const { normalized } = parseOmniEndpoint(endpointRaw);
+  const allowRemote = normalizedOpts?.allowRemote === true;
+  const { normalized } = parseOmniEndpoint(endpointRaw, { allowRemote });
   const cachedAt = healthyEndpoints.get(normalized);
   if (
     !normalizedOpts?.force &&
@@ -483,7 +486,7 @@ export async function ensureOmniHealthy(
   if (existing && existing.timeoutMs >= effectiveTimeoutMs) {
     pending = existing.promise;
   } else {
-    const promise = checkOmniHealth(normalized, { timeoutMs: effectiveTimeoutMs }).finally(() => {
+    const promise = checkOmniHealth(normalized, { timeoutMs: effectiveTimeoutMs, allowRemote }).finally(() => {
       if (inFlightHealthChecks.get(normalized)?.promise === promise) {
         inFlightHealthChecks.delete(normalized);
       }
@@ -520,9 +523,9 @@ function isUnavailableLikeError(err: unknown): boolean {
  * broken local socket, invalidates the cached health check for `endpoint` so
  * the next operation re-runs `/grpc.health.v1.Health/Check`.
  */
-export function recordOmniRpcError(endpointRaw: string, err: unknown): void {
+export function recordOmniRpcError(endpointRaw: string, err: unknown, allowRemote?: boolean): void {
   if (isUnavailableLikeError(err)) {
-    invalidateOmniHealthCache(endpointRaw);
+    invalidateOmniHealthCache(endpointRaw, allowRemote);
   }
 }
 
@@ -541,7 +544,7 @@ export async function ensureProfileHealthy(
 ): Promise<void> {
   if (profile.backend === 'omni' && !isFakeSpannerModuleInjected()) {
     try {
-      await ensureOmniHealthy(profile.endpoint, opts);
+      await ensureOmniHealthy(profile.endpoint, { ...opts, allowRemote: profile.allowRemoteEndpoint === true });
     } catch (err) {
       if (isConnectionLevelHealthError(err)) {
         throw err;
@@ -556,7 +559,7 @@ export async function ensureProfileHealthy(
  */
 export function recordProfileRpcError(profile: SpannerBackendProfile, err: unknown): void {
   if (profile.backend === 'omni') {
-    recordOmniRpcError(profile.endpoint, err);
+    recordOmniRpcError(profile.endpoint, err, profile.allowRemoteEndpoint === true);
   }
 }
 
@@ -588,7 +591,11 @@ export async function withOmniHealthWatch<T>(
       timer = setTimeout(() => {
         /* v8 ignore if -- @preserve */
         if (settled) return;
-        ensureOmniHealthy(profile.endpoint, { force: true, timeoutMs: 1_500 }).then(
+        ensureOmniHealthy(profile.endpoint, {
+          force: true,
+          timeoutMs: 1_500,
+          allowRemote: profile.allowRemoteEndpoint === true,
+        }).then(
           () => {
             scheduleProbe(nextDelayMs);
           },
@@ -662,7 +669,9 @@ export interface CreateSpannerClientOptions {
  * `SpannerBackendProfile`.
  */
 export function createSpannerClient(
-  profileInput: SpannerBackendProfile | { backend: 'omni'; endpoint: string; project?: 'default'; instance?: 'default' },
+  profileInput:
+    | SpannerBackendProfile
+    | { backend: 'omni'; endpoint: string; project?: 'default'; instance?: 'default'; allowRemoteEndpoint?: boolean },
   opts?: CreateSpannerClientOptions
 ): SpannerClient {
   const env = opts?.env ?? process.env;
@@ -677,15 +686,15 @@ export function createSpannerClient(
       );
     }
 
-    const parsed = parseOmniEndpoint(profile.endpoint);
+    const parsed = parseOmniEndpoint(profile.endpoint, { allowRemote: profile.allowRemoteEndpoint === true });
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const gax = { grpc: loadGrpc() };
 
     // google-gax builds the gRPC target string as `${servicePath}:${port}`
-    // (node_modules/google-gax/build/src/grpc.js). IPv6 loopback must be
+    // (node_modules/google-gax/build/src/grpc.js). An IPv6 host must be
     // bracketed (`[::1]`) so `@grpc/grpc-js` splitHostPort parses `[::1]:15000`
     // into host `::1` and port `15000`.
-    const apiEndpoint = parsed.host === '::1' ? '[::1]' : parsed.host;
+    const apiEndpoint = parsed.host.includes(':') ? `[${parsed.host}]` : parsed.host;
 
     const client = new mod.Spanner({
       projectId: 'default',
@@ -719,11 +728,12 @@ export function createSpannerClient(
 export function loadSpannerClient(
   mod: SpannerModule,
   gcpProjectId?: string,
-  endpoint?: string
+  endpoint?: string,
+  allowRemoteEndpoint?: boolean
 ): SpannerClient {
   const profile = toConnectionProfile(
     endpoint
-      ? { backend: 'omni', endpoint }
+      ? { backend: 'omni', endpoint, allowRemoteEndpoint }
       : { backend: 'cloud', instance: 'default', project: gcpProjectId }
   );
   return createSpannerClient(profile, { mod });

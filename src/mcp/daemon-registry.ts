@@ -32,7 +32,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { getDaemonPidPath, getDaemonSocketCandidates, decodeLockInfo } from './daemon-paths';
-import { STOP_REQUEST_LINE, STOP_TIMEOUT_MS } from './stop-timeout';
+import { STOP_CONNECT_TIMEOUT_MS, STOP_REQUEST_LINE, STOP_TIMEOUT_MS } from './stop-timeout';
 
 export interface DaemonRecord {
   /** Realpath'd project root the daemon serves. */
@@ -159,11 +159,19 @@ function readLock(root: string) {
 }
 
 /** Send the stop request; null when the daemon's socket can't be reached. */
-function requestStop(socketPath: string): Promise<net.Socket | null> {
+export function requestStop(socketPath: string): Promise<net.Socket | null> {
   return new Promise((resolve) => {
     const socket = net.createConnection(socketPath);
-    socket.on('error', () => resolve(null));
+    const deadline = setTimeout(() => {
+      socket.destroy();
+      resolve(null);
+    }, STOP_CONNECT_TIMEOUT_MS);
+    socket.on('error', () => {
+      clearTimeout(deadline);
+      resolve(null);
+    });
     socket.once('connect', () => {
+      clearTimeout(deadline);
       socket.resume(); // discard the daemon's hello
       socket.write(STOP_REQUEST_LINE + '\n');
       resolve(socket);

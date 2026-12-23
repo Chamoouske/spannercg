@@ -248,8 +248,8 @@ export async function runLocalHandshakeProxy(deps: LocalHandshakeDeps): Promise<
   const shutdown = (): void => {
     if (shuttingDown) return; shuttingDown = true;
     try { daemonSocket?.destroy(); } catch { /* ignore */ }
-    try { engine?.stop(); } catch { /* ignore */ }
-    process.exit(0);
+    // The in-process engine may have a sync in flight: exit once it is done.
+    void Promise.resolve(engine?.stop()).catch(() => undefined).then(() => process.exit(0));
   };
   const ensureEngine = (): Promise<void> => {
     if (!engine) engine = deps.makeEngine();

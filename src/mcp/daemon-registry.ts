@@ -27,10 +27,12 @@
  * TerminateProcess). Validated live on all three.
  */
 import * as fs from 'fs';
+import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { getDaemonPidPath, getDaemonSocketCandidates, decodeLockInfo } from './daemon-paths';
+import { STOP_REQUEST_LINE, STOP_TIMEOUT_MS } from './stop-timeout';
 
 export interface DaemonRecord {
   /** Realpath'd project root the daemon serves. */
@@ -147,6 +149,28 @@ async function waitForDeath(pid: number, timeoutMs: number): Promise<boolean> {
   return !isProcessAlive(pid);
 }
 
+/** The daemon lockfile of `root`; null when absent or unreadable. */
+function readLock(root: string) {
+  try {
+    return decodeLockInfo(fs.readFileSync(getDaemonPidPath(root), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/** Send the stop request; null when the daemon's socket can't be reached. */
+function requestStop(socketPath: string): Promise<net.Socket | null> {
+  return new Promise((resolve) => {
+    const socket = net.createConnection(socketPath);
+    socket.on('error', () => resolve(null));
+    socket.once('connect', () => {
+      socket.resume(); // discard the daemon's hello
+      socket.write(STOP_REQUEST_LINE + '\n');
+      resolve(socket);
+    });
+  });
+}
+
 export interface StopResult {
   root: string;
   pid: number | null;
@@ -161,18 +185,15 @@ export interface StopResult {
  * falling back to the registry.
  */
 export async function stopDaemonAt(root: string): Promise<StopResult> {
-  let pid: number | null = null;
-  try {
-    const info = decodeLockInfo(fs.readFileSync(getDaemonPidPath(root), 'utf8'));
-    pid = info?.pid ?? null;
-  } catch {
-    /* no lockfile */
-  }
+  const lock = readLock(root);
+  let pid = lock?.pid ?? null;
+  let socketPath = lock?.socketPath;
   if (pid == null) {
     const rec = listDaemons({ prune: false }).find(
       (r) => path.resolve(r.root) === path.resolve(root)
     );
     pid = rec?.pid ?? null;
+    socketPath = rec?.socketPath;
   }
 
   if (pid == null) {
@@ -184,16 +205,25 @@ export async function stopDaemonAt(root: string): Promise<StopResult> {
     return { root, pid, outcome: 'not-running' };
   }
 
-  // POSIX: SIGTERM runs the daemon's graceful shutdown. Windows: TerminateProcess
-  // (no graceful path), so we always sweep artifacts ourselves below.
-  try { process.kill(pid, 'SIGTERM'); } catch { /* raced to exit */ }
+  // POSIX: SIGTERM runs the daemon's graceful shutdown. Windows: SIGTERM is
+  // TerminateProcess, so ask over the pipe and only signal if it can't be reached.
+  const asked =
+    process.platform === 'win32' && socketPath ? await requestStop(socketPath) : null;
+  if (!asked) {
+    try { process.kill(pid, 'SIGTERM'); } catch { /* raced to exit */ }
+  }
   let outcome: StopResult['outcome'] = 'term';
-  if (!(await waitForDeath(pid, 3000))) {
+  // The daemon may spend STOP_TIMEOUT_MS finishing a sync; the margin covers the
+  // rest of its shutdown (up to 2 s more to drain on Windows) and a busy main thread.
+  if (!(await waitForDeath(pid, STOP_TIMEOUT_MS + 4_000))) {
     try { process.kill(pid, 'SIGKILL'); } catch { /* raced to exit */ }
     await waitForDeath(pid, 2000);
     outcome = 'kill';
   }
-  cleanupDaemonArtifacts(root);
+  asked?.destroy();
+  // A new daemon may have started during the wait: its files are not ours.
+  const owner = readLock(root)?.pid ?? null;
+  if (owner === null || owner === pid) cleanupDaemonArtifacts(root);
   return { root, pid, outcome };
 }
 

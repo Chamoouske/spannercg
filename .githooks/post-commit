@@ -1,0 +1,10 @@
+#!/bin/sh
+
+# >>> spannercg sync hook >>>
+# Keeps the SpannerCG index fresh while the live file watcher is off
+# (e.g. WSL2 /mnt drives). Runs in the background so it never blocks git.
+# Managed by spannercg; remove with `spannercg uninit` or delete this block.
+if command -v spannercg >/dev/null 2>&1; then
+  ( spannercg sync >/dev/null 2>&1 & ) >/dev/null 2>&1
+fi
+# <<< spannercg sync hook <<<

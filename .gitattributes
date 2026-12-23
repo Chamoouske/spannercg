@@ -1,0 +1,2 @@
+# Shell hooks must stay LF, or sh fails on Windows checkouts with core.autocrlf.
+.githooks/* text eol=lf

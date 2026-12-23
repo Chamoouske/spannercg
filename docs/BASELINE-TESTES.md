@@ -273,6 +273,8 @@ Totalmente ignorados, não Spanner (20 arquivos): `c-fnptr-kernel-sweep`, 14 `ke
 | `extraction.test.ts` | 1 | timeout de 5 s (Kotlin multiplatform), possível lentidão |
 | `value-reference-edges.test.ts` | 1 | timeout de 5 s (Kotlin), possível lentidão |
 
+Depois desta medição, a PER-181 corrigiu as 3 falhas de `mcp-initialize.test.ts` (o CLI se reexecutava para ligar `--liftoff-only`, o teste matava só o invólucro e apagava a pasta com o servidor ainda vivo) e deu 30 s por teste ao `function-ref.test.ts` (abrir o banco recém-criado na manutenção pós-index chega a parar 2 a 5 s no Windows; a origem da pausa não foi confirmada). `mcp-roots.test.ts` segue falhando e também inicia o servidor sem as flags.
+
 Nenhuma dessas 31 falhas exige o Spanner. Os `EPERM` e timeouts parecem específicos do Windows; os timeouts variam entre execuções (A: `extraction`, `mcp-unindexed`; B: `extraction`, `value-reference-edges`) e `mcp-daemon` falhou 9 vezes em A e 4 em B, então esses números têm ruído.
 
 ## Medição A: o que falhou só por falta de `dist/`

@@ -75,6 +75,13 @@ describe('MCP server exit during a sync', () => {
     await expectSyncFinished();
   }, 60_000);
 
+  it('daemon: `stop` waits for the sync', async () => {
+    const { exited } = await startAndWaitForSync({ SPANNERCG_DAEMON_INTERNAL: '1' });
+    expect((await stopDaemonAt(fs.realpathSync(dir))).outcome).toBe('term');
+    expect(await exited).toBe(0);
+    await expectSyncFinished();
+  }, 60_000);
+
   // Signals are TerminateProcess on Windows: nothing runs, nothing to test.
   it.skipIf(process.platform === 'win32')('daemon on POSIX: SIGTERM waits for the sync', async () => {
     const { exited } = await startAndWaitForSync({ SPANNERCG_DAEMON_INTERNAL: '1' });

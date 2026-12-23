@@ -62,6 +62,7 @@ import {
   getDaemonSocketCandidates,
   getDaemonSocketPath,
 } from './daemon-paths';
+import { STOP_REQUEST_LINE } from './stop-timeout';
 import { CodeGraphPackageVersion } from './version';
 import { registerDaemon, deregisterDaemon } from './daemon-registry';
 
@@ -378,6 +379,11 @@ export class Daemon {
     // timeout, a non-hello first line, an early close — yields null pids and we
     // fall back to the socket-close lifecycle exactly as before (#692).
     void readClientHello(socket).then((peers) => {
+      if (peers === 'stop') {
+        socket.destroy(); // server.close() in stop() waits for open connections
+        void this.stop('stop request');
+        return;
+      }
       const transport = new SocketTransport(socket);
       const session = new MCPSession(transport, this.engine, {
         explicitProjectPath: this.projectRoot,
@@ -803,13 +809,13 @@ export function peerIsDead(
  */
 function readClientHello(
   socket: net.Socket,
-): Promise<{ pid: number | null; hostPid: number | null }> {
+): Promise<{ pid: number | null; hostPid: number | null } | 'stop'> {
   return new Promise((resolve) => {
     let chunks: Buffer[] = [];
     let total = 0;
     let settled = false;
     const finish = (
-      peers: { pid: number | null; hostPid: number | null },
+      peers: { pid: number | null; hostPid: number | null } | 'stop',
       putBack?: Buffer,
     ) => {
       if (settled) return;
@@ -830,7 +836,7 @@ function readClientHello(
       socket.removeListener('close', onEnd);
       clearTimeout(timer);
       if (process.env.SPANNERCG_MCP_DEBUG) {
-        process.stderr.write(`[mcp-debug] clientHello finish pid=${String(peers.pid)} putBack=${putBack ? putBack.length : 0} flowing=${String(socket.readableFlowing)}\n`);
+        process.stderr.write(`[mcp-debug] clientHello finish pid=${peers === 'stop' ? 'stop' : String(peers.pid)} putBack=${putBack ? putBack.length : 0} flowing=${String(socket.readableFlowing)}\n`);
       }
       if (putBack && putBack.length > 0 && !socket.destroyed) {
         try { socket.unshift(putBack); } catch { /* stream already gone */ }
@@ -850,7 +856,9 @@ function readClientHello(
         else chunks = [all];
         return;
       }
-      const peers = parseClientHelloLine(all.subarray(0, nl).toString('utf8'));
+      const line = all.subarray(0, nl).toString('utf8');
+      if (line === STOP_REQUEST_LINE) return finish('stop');
+      const peers = parseClientHelloLine(line);
       if (peers) {
         const tail = all.subarray(nl + 1);
         finish(peers, tail.length > 0 ? tail : undefined);

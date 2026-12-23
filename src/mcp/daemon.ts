@@ -392,8 +392,9 @@ export class Daemon {
         void this.stop('stop request');
         return;
       }
-      // stop() already dropped this one: a session now would never be closed.
-      if (this.stopping) return;
+      // Already closed (by the client, or by stop()): 'close' has fired, so a
+      // session on it would never be dropped and would block the idle exit.
+      if (this.stopping || socket.destroyed) return;
       const transport = new SocketTransport(socket);
       const session = new MCPSession(transport, this.engine, {
         explicitProjectPath: this.projectRoot,

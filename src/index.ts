@@ -588,18 +588,30 @@ export class CodeGraph {
   }
 
   /**
-   * Close the SpannerCG instance and release resources
+   * Close the SpannerCG instance and release resources.
+   *
+   * The watcher stops at once. With nothing running, the database closes before
+   * this returns; with a sync or index in flight, the database and the file lock
+   * are released only when it finishes. Await the result to know when.
    */
-  close(): void {
+  close(): Promise<void> {
     void this.spannerStore?.close().catch(() => undefined);
     this.spannerStore = null;
     if (this.attachMode) {
-      return;
+      return Promise.resolve();
     }
     this.unwatch();
-    // Release file lock if held
+    if (!this.indexMutex.isLocked()) {
+      this.closeDatabase();
+      return Promise.resolve();
+    }
+    return this.indexMutex.withLock(() => this.closeDatabase()).catch(() => undefined);
+  }
+
+  /** Release the file lock and the database. Safe to call more than once. */
+  private closeDatabase(): void {
     this.fileLock.release();
-    this.db.close();
+    if (this.db.isOpen()) this.db.close();
   }
 
   /**
@@ -2679,7 +2691,10 @@ export class CodeGraph {
       this.close();
       return;
     }
-    this.close();
+    void this.close();
+    // The data is being deleted, so do not wait for a run in flight: an open
+    // database would block the removal on Windows.
+    this.closeDatabase();
     removeDirectory(this.projectRoot);
   }
 }

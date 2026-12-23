@@ -21,6 +21,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixes
 
+- Indexing two projects at the same moment on a machine with no registry file yet (sqlite profile) no longer makes one of them fail.
+
 - Closing SpannerCG while a sync or index run is in flight (file watcher, MCP server, SDK) now waits for the run to finish before closing the database, instead of failing it with `database is not open`. `close()` returns a promise for callers that need to know when.
 
 - Hardening: on Windows the CLI no longer searches the current folder for executables it launches (such as `git`); `spannercg install` and `setup` leave an unreadable `settings.json` untouched, read files that start with a byte-order mark, and back up a corrupt `config.json` without overwriting earlier backups; SpannerCG refuses a `.spannercg` folder that is a link or contains one, and `spannercg uninit` removes such a link without touching its target; the test suite no longer writes to the real user profile.

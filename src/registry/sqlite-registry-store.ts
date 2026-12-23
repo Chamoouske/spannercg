@@ -130,8 +130,13 @@ export class SqliteRegistryStore {
       // while another process is writing.
       if (!stamped) {
         db.pragma('journal_mode = WAL');
+        // One transaction: another process must never see only some of the
+        // tables, or it takes the file for somebody else's and refuses it.
+        // A failure rolls back when the connection closes.
+        db.exec('BEGIN IMMEDIATE');
         db.exec(getSqliteRegistrySchemaSql());
         db.pragma(`application_id = ${REGISTRY_APPLICATION_ID}`);
+        db.exec('COMMIT');
       }
     } catch (err) {
       try { db.close(); } catch { /* ignore */ }

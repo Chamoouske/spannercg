@@ -64,6 +64,30 @@ function waitFor(
   });
 }
 
+/**
+ * Track every `cg.sync()` the watcher starts, so a test can wait for them to
+ * FINISH before tearing down. A test that stops at "the graph already shows the
+ * change" leaves the sync still running (it holds the file lock and keeps
+ * writing under .spannercg), then closes the db and `rmSync`s the directory
+ * under it: "database is not open" and ENOTEMPTY on a slow runner (PER-172).
+ */
+function trackSyncs(cg: CodeGraph): { settled: () => Promise<void> } {
+  const pending = new Set<Promise<unknown>>();
+  const orig = cg.sync.bind(cg);
+  cg.sync = ((...args: Parameters<typeof orig>) => {
+    const p = orig(...args);
+    pending.add(p);
+    const done = () => pending.delete(p);
+    p.then(done, done);
+    return p;
+  }) as typeof cg.sync;
+  return {
+    settled: async () => {
+      while (pending.size > 0) await Promise.allSettled([...pending]);
+    },
+  };
+}
+
 describe('FileWatcher', () => {
   let testDir: string;
 
@@ -497,6 +521,7 @@ describe('FileWatcher', () => {
       const before = (await cg.getFiles()).map((f) => f.path);
       expect(before).toContain('docs/a/b/inner.ts');
 
+      const syncs = trackSyncs(cg);
       const syncFn = vi.fn(async () => {
         const r = await cg.sync();
         return { filesChanged: r.filesAdded + r.filesModified + r.filesRemoved, durationMs: r.durationMs };
@@ -517,6 +542,7 @@ describe('FileWatcher', () => {
       expect(after.some((p) => p.startsWith('docs/'))).toBe(false);
 
       watcher.stop();
+      await syncs.settled();
       cg.close();
     });
 
@@ -757,6 +783,7 @@ describe('FileWatcher', () => {
       const initialStats = (await cg.getStats());
       const initialNodes = initialStats.nodeCount;
 
+      const syncs = trackSyncs(cg);
       cg.watch({ debounceMs: 300 });
       // Let the watcher install before writing, so the event isn't missed.
       await new Promise((r) => setTimeout(r, 100));
@@ -777,7 +804,12 @@ describe('FileWatcher', () => {
       const results = (await cg.searchNodes('added'));
       expect(results.length).toBeGreaterThan(0);
 
+      // The graph shows the change while the sync is still finishing. Stop the
+      // watcher, then let that sync end before afterEach closes the db and
+      // deletes the directory under it (PER-172).
       cg.unwatch();
+      await syncs.settled();
+      expect(fs.existsSync(path.join(testDir, '.spannercg', 'spannercg.lock'))).toBe(false);
     });
   });
 

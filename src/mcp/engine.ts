@@ -28,6 +28,7 @@ import { QueryPool, resolvePoolSize } from './query-pool';
 import { RepoRouter } from './repo-router';
 import { clearAttachCaches, resolveRegistryCoords } from '../db/attach-resolver';
 import { globalConfigPath } from '../setup/global-config';
+import { STOP_TIMEOUT_MS } from './stop-timeout';
 
 // Lazy-load the heavy SpannerCG chain (sqlite + query/graph/context layers) OFF
 // the MCP startup path. It's only needed once a tool actually opens a project —
@@ -35,9 +36,6 @@ import { globalConfigPath } from '../setup/global-config';
 // the daemon it spawns) bind + register tools in ~Node-startup time instead of
 // ~800ms, closing the "No such tool available" cold-start race that made headless
 // agents flounder. require() is sync + cached on the CommonJS build.
-/** Longest {@link MCPEngine.stop} waits for a sync in flight before the exit goes on. */
-const STOP_TIMEOUT_MS = 5_000;
-
 const loadCodeGraph = (): typeof import('../index').default =>
   (require('../index') as typeof import('../index')).default;
 

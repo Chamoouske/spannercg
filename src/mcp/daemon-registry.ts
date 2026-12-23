@@ -31,6 +31,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { getDaemonPidPath, getDaemonSocketCandidates, decodeLockInfo } from './daemon-paths';
+import { STOP_TIMEOUT_MS } from './stop-timeout';
 
 export interface DaemonRecord {
   /** Realpath'd project root the daemon serves. */
@@ -147,6 +148,15 @@ async function waitForDeath(pid: number, timeoutMs: number): Promise<boolean> {
   return !isProcessAlive(pid);
 }
 
+/** Pid in the daemon lockfile of `root`; null when absent or unreadable. */
+function lockPid(root: string): number | null {
+  try {
+    return decodeLockInfo(fs.readFileSync(getDaemonPidPath(root), 'utf8'))?.pid ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export interface StopResult {
   root: string;
   pid: number | null;
@@ -161,13 +171,7 @@ export interface StopResult {
  * falling back to the registry.
  */
 export async function stopDaemonAt(root: string): Promise<StopResult> {
-  let pid: number | null = null;
-  try {
-    const info = decodeLockInfo(fs.readFileSync(getDaemonPidPath(root), 'utf8'));
-    pid = info?.pid ?? null;
-  } catch {
-    /* no lockfile */
-  }
+  let pid = lockPid(root);
   if (pid == null) {
     const rec = listDaemons({ prune: false }).find(
       (r) => path.resolve(r.root) === path.resolve(root)
@@ -188,12 +192,16 @@ export async function stopDaemonAt(root: string): Promise<StopResult> {
   // (no graceful path), so we always sweep artifacts ourselves below.
   try { process.kill(pid, 'SIGTERM'); } catch { /* raced to exit */ }
   let outcome: StopResult['outcome'] = 'term';
-  if (!(await waitForDeath(pid, 3000))) {
+  // The daemon may spend STOP_TIMEOUT_MS finishing a sync; the margin covers the
+  // rest of its shutdown.
+  if (!(await waitForDeath(pid, STOP_TIMEOUT_MS + 2_000))) {
     try { process.kill(pid, 'SIGKILL'); } catch { /* raced to exit */ }
     await waitForDeath(pid, 2000);
     outcome = 'kill';
   }
-  cleanupDaemonArtifacts(root);
+  // A new daemon may have started during the wait: its files are not ours.
+  const owner = lockPid(root);
+  if (owner === null || owner === pid) cleanupDaemonArtifacts(root);
   return { root, pid, outcome };
 }
 

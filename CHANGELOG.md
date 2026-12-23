@@ -21,7 +21,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixes
 
-- The MCP server (direct mode, daemon and in-process fallback) now waits up to 5 seconds for a sync in flight before exiting, instead of cutting it and leaving the lock file behind.
+- The MCP server (direct mode, daemon and in-process fallback) now waits up to 5 seconds for a sync in flight before exiting, instead of cutting it and leaving the lock file behind; a sync that needs longer is still cut. `spannercg stop` gives the daemon 7 seconds before forcing it.
 
 - Indexing two projects at the same moment on a machine with no registry file yet (sqlite profile) no longer makes one of them fail.
 

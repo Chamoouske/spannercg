@@ -10,9 +10,13 @@ import * as os from 'os';
 import * as path from 'path';
 import { CodeGraph } from '../src';
 import { WASM_RUNTIME_FLAGS } from '../src/extraction/wasm-runtime-flags';
+import { stopDaemonAt } from '../src/mcp/daemon-registry';
+import { encodeLockInfo, getDaemonPidPath } from '../src/mcp/daemon-paths';
+import { STOP_TIMEOUT_MS } from '../src/mcp/stop-timeout';
 
 const BIN = path.resolve(__dirname, '../dist/bin/codegraph.js');
-const FILES = 150;
+// Enough for the sync to still be running at the signal, far below the 5 s limit.
+const FILES = 60;
 
 describe('MCP server exit during a sync', () => {
   let dir: string;
@@ -78,4 +82,48 @@ describe('MCP server exit during a sync', () => {
     expect(await exited).toBe(0);
     await expectSyncFinished();
   }, 60_000);
+});
+
+// A stand-in daemon that takes its time on SIGTERM, so the result does not
+// depend on how fast this machine syncs.
+describe.skipIf(process.platform === 'win32')('stopping a daemon that is still finishing', () => {
+  let root: string;
+  let daemon: ChildProcess | undefined;
+
+  beforeEach(() => {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codegraph-mcp-stop-')));
+    fs.mkdirSync(path.dirname(getDaemonPidPath(root)), { recursive: true });
+  });
+
+  afterEach(() => {
+    daemon?.kill('SIGKILL');
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  const lock = (pid: number) =>
+    encodeLockInfo({ pid, version: 'test', socketPath: path.join(root, 'no.sock'), startedAt: Date.now() });
+
+  async function startDaemon(onSigterm: string) {
+    daemon = spawn(
+      process.execPath,
+      ['-e', `process.on('SIGTERM', () => { ${onSigterm} }); setInterval(() => {}, 1000); console.log('ready');`],
+      { stdio: ['ignore', 'pipe', 'ignore'] },
+    );
+    await new Promise((resolve) => daemon!.stdout!.once('data', resolve));
+    fs.writeFileSync(getDaemonPidPath(root), lock(daemon.pid!));
+  }
+
+  it('does not force a daemon that uses the whole sync limit', async () => {
+    await startDaemon(`setTimeout(() => process.exit(0), ${STOP_TIMEOUT_MS + 200})`);
+    expect((await stopDaemonAt(root)).outcome).toBe('term');
+  }, 30_000);
+
+  it('keeps the lockfile of a daemon that started during the wait', async () => {
+    const successor = lock(process.pid);
+    await startDaemon(
+      `require('fs').writeFileSync(${JSON.stringify(getDaemonPidPath(root))}, ${JSON.stringify(successor)}); process.exit(0)`,
+    );
+    await stopDaemonAt(root);
+    expect(fs.readFileSync(getDaemonPidPath(root), 'utf8')).toBe(successor);
+  }, 30_000);
 });

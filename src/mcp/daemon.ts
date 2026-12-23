@@ -175,6 +175,8 @@ export interface DaemonStartResult {
  */
 export class Daemon {
   private server: net.Server | null = null;
+  /** Connections whose first line has not arrived yet. */
+  private unidentified = new Set<net.Socket>();
   private clients = new Set<MCPSession>();
   /** Per-client peer pids from the optional client-hello, for the liveness sweep. */
   private clientPeers = new Map<MCPSession, { pid: number | null; hostPid: number | null }>();
@@ -346,6 +348,10 @@ export class Daemon {
       try { session.stop(); } catch { /* best-effort */ }
     }
     this.clients.clear();
+    // server.close() waits for every connection, including one that never said
+    // who it is.
+    for (const socket of this.unidentified) socket.destroy();
+    this.unidentified.clear();
     if (this.server) {
       await new Promise<void>((resolve) => this.server!.close(() => resolve()));
       this.server = null;
@@ -378,12 +384,16 @@ export class Daemon {
     // peer pids, then hand the socket to the session. Fail-safe: any problem —
     // timeout, a non-hello first line, an early close — yields null pids and we
     // fall back to the socket-close lifecycle exactly as before (#692).
+    this.unidentified.add(socket);
     void readClientHello(socket).then((peers) => {
+      this.unidentified.delete(socket);
       if (peers === 'stop') {
         socket.destroy(); // server.close() in stop() waits for open connections
         void this.stop('stop request');
         return;
       }
+      // stop() already dropped this one: a session now would never be closed.
+      if (this.stopping) return;
       const transport = new SocketTransport(socket);
       const session = new MCPSession(transport, this.engine, {
         explicitProjectPath: this.projectRoot,

@@ -779,11 +779,14 @@ export function assertSqlitePathResolvesLocally(
     try { resolved = realpath(probe); break; } catch {
       // realpath fails for a path that does not exist yet (fine: try the parent)
       // AND for a dangling link, e.g. one to an offline UNC share. An entry that
-      // exists but does not resolve is the second case: refuse it.
+      // exists but does not resolve is the second case: refuse it. Resolve once
+      // more first: another process may have just created it.
       if (lstat(probe)) {
-        throw new SpannerConfigError(
-          `SQLite path "${filePath}" goes through "${probe}", a link that does not resolve (a network share that is offline, or a missing target): refusing it.`
-        );
+        try { resolved = realpath(probe); break; } catch {
+          throw new SpannerConfigError(
+            `SQLite path "${filePath}" goes through "${probe}", a link that does not resolve (a network share that is offline, or a missing target): refusing it.`
+          );
+        }
       }
     }
     const parent = path.dirname(probe);

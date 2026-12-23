@@ -64,7 +64,10 @@ async function sourceNames(cg: CodeGraph, edges: Edge[]): Promise<string[]> {
   return names.sort();
 }
 
-describe('Function-as-value capture (#756)', () => {
+// Each test does a full index. On Windows, opening the fresh database for the
+// post-index maintenance has been measured to stall for 2-5 s once per run,
+// which alone crosses vitest's 5 s default.
+describe('Function-as-value capture (#756)', { timeout: 30_000 }, () => {
   let tmpDir: string | undefined;
   afterEach(async () => {
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });

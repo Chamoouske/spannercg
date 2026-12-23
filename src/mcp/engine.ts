@@ -35,6 +35,9 @@ import { globalConfigPath } from '../setup/global-config';
 // the daemon it spawns) bind + register tools in ~Node-startup time instead of
 // ~800ms, closing the "No such tool available" cold-start race that made headless
 // agents flounder. require() is sync + cached on the CommonJS build.
+/** Longest {@link MCPEngine.stop} waits for a sync in flight before the exit goes on. */
+const STOP_TIMEOUT_MS = 5_000;
+
 const loadCodeGraph = (): typeof import('../index').default =>
   (require('../index') as typeof import('../index')).default;
 
@@ -74,6 +77,7 @@ export class MCPEngine {
   private watcherStarted = false;
   private opts: Required<MCPEngineOptions>;
   private closed = false;
+  private stopping: Promise<void> | null = null;
   // Off-loop read-tool pool (daemon mode only). Created lazily once the default
   // project is open — workers each hold their own WAL read connection.
   private queryPool: QueryPool | null = null;
@@ -264,9 +268,16 @@ export class MCPEngine {
   /**
    * Close everything. Used on graceful daemon shutdown (SIGTERM/idle timeout)
    * and on direct-mode stop. Idempotent.
+   *
+   * Resolves when the databases are closed, so a sync in flight has finished,
+   * or after {@link STOP_TIMEOUT_MS}. Await it before `process.exit`.
    */
-  stop(): void {
-    if (this.closed) return;
+  stop(): Promise<void> {
+    this.stopping ??= this.closeEverything();
+    return this.stopping;
+  }
+
+  private closeEverything(): Promise<void> {
     this.closed = true;
     // Detach + terminate the worker pool first so no tool call routes to a
     // worker mid-teardown; outstanding pool calls resolve with graceful guidance.
@@ -275,11 +286,18 @@ export class MCPEngine {
       void this.queryPool.destroy();
       this.queryPool = null;
     }
-    this.toolHandler.closeAll();
+    const closing: Array<Promise<void>> = [this.toolHandler.closeAll()];
     if (this.cg) {
-      try { this.cg.close(); } catch { /* ignore */ }
+      try { closing.push(this.cg.close()); } catch { /* ignore */ }
       this.cg = null;
     }
+    return new Promise((resolve) => {
+      const limit = setTimeout(resolve, STOP_TIMEOUT_MS);
+      void Promise.allSettled(closing).then(() => {
+        clearTimeout(limit);
+        resolve();
+      });
+    });
   }
 
   private async doInitialize(searchFrom: string): Promise<void> {

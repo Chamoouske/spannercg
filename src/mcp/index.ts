@@ -348,10 +348,6 @@ export class MCPServer {
       clearInterval(this.ppidWatchdog);
       this.ppidWatchdog = null;
     }
-    if (this.livenessWatchdog) {
-      this.livenessWatchdog.stop();
-      this.livenessWatchdog = null;
-    }
     if (this.daemon) {
       void this.daemon.stop('stop()');
       // Daemon.stop calls process.exit; nothing else to do.
@@ -361,11 +357,15 @@ export class MCPServer {
       this.session.stop();
       this.session = null;
     }
-    if (this.engine) {
-      this.engine.stop();
-      this.engine = null;
-    }
-    process.exit(0);
+    const closed = this.engine?.stop() ?? Promise.resolve();
+    this.engine = null;
+    // Exit only once a sync in flight is done. The liveness watchdog stays
+    // armed meanwhile, in case that run wedges the main thread.
+    void closed.then(() => {
+      this.livenessWatchdog?.stop();
+      this.livenessWatchdog = null;
+      process.exit(0);
+    });
   }
 
   /** Single-process stdio MCP session — the pre-issue-#411 code path. */
@@ -374,7 +374,9 @@ export class MCPServer {
       process.stderr.write(`[SpannerCG MCP] Direct mode: ${reason}.\n`);
     }
     this.engine = new MCPEngine();
-    const transport = new StdioTransport();
+    // stdin EOF goes through stop(), which waits for a sync in flight; the
+    // transport's own exit would cut it.
+    const transport = new StdioTransport({ exitOnClose: false, onClose: () => this.stop() });
     this.session = new MCPSession(transport, this.engine, {
       explicitProjectPath: this.projectPath,
     });
@@ -387,7 +389,7 @@ export class MCPServer {
     this.session.start();
 
     // Detect parent-process death — same logic as pre-refactor. When stdin
-    // closes we go through StdioTransport's `process.exit(0)` already, but
+    // closes the transport routes to `stop()` already, but
     // SIGKILL of the parent doesn't reliably close stdin on Linux (#277).
     // Also treat a stdin `'error'` (a socket-backed stdin can fail with
     // ECONNRESET/hangup instead of a clean close) as shutdown, and destroy the

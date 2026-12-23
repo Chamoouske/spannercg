@@ -206,17 +206,12 @@ export class Daemon {
   }
 
   /**
-   * Bind the socket, kick off engine init, and register signal handlers. The
+   * Bind the socket, register signal handlers, and kick off engine init. The
    * lockfile body was already written atomically by `tryAcquireDaemonLock`, so
    * there is nothing to write here. The promise resolves once the server is
    * listening — the daemon then sticks around until idle/shutdown.
    */
   async start(): Promise<DaemonStartResult> {
-    // Engine init is deliberately backgrounded — see #172. The first session
-    // to land waits on `ensureInitialized` either way, and unloaded sessions
-    // (cross-project tool calls only) shouldn't pay any open cost.
-    void this.engine.ensureInitialized(this.projectRoot);
-
     // Walk the ordered socket candidates and bind the first that works. The
     // in-project path comes first; the deterministic tmpdir path is the fallback
     // for a filesystem that can't host an AF_UNIX node at all (ExFAT/FAT external
@@ -310,6 +305,12 @@ export class Daemon {
     process.on('SIGINT', () => this.stop('SIGINT'));
     process.on('SIGTERM', () => this.stop('SIGTERM'));
 
+    // Engine init is deliberately backgrounded — see #172. The first session
+    // to land waits on `ensureInitialized` either way, and unloaded sessions
+    // (cross-project tool calls only) shouldn't pay any open cost. It starts
+    // after the signal handlers: a signal during its sync must reach `stop()`.
+    void this.engine.ensureInitialized(this.projectRoot);
+
     return { socketPath: this.socketPath, lock };
   }
 
@@ -348,12 +349,13 @@ export class Daemon {
       await new Promise<void>((resolve) => this.server!.close(() => resolve()));
       this.server = null;
     }
-    this.engine.stop();
+    const closed = this.engine.stop();
     this.cleanupLockfile();
     deregisterDaemon(this.projectRoot);
     if (process.platform !== 'win32') {
       try { fs.unlinkSync(this.socketPath); } catch { /* may already be gone */ }
     }
+    await closed; // a sync in flight finishes first (bounded)
     // POSIX exits here; Windows drains first (engine.stop() above began closing
     // the file watcher, and exiting mid-teardown aborts the process). See
     // finalizeDaemonExit / DAEMON_SHUTDOWN_BACKSTOP_MS.

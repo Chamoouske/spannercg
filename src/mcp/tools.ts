@@ -1360,15 +1360,14 @@ export class ToolHandler {
   /**
    * Close all cached project connections
    */
-  closeAll(): void {
-    for (const cg of this.projectCache.values()) {
-      cg.close();
-    }
+  closeAll(): Promise<void> {
+    const closing = [...this.projectCache.values()].map((cg) => cg.close());
     this.projectCache.clear();
     this.worktreeMismatchCache.clear();
     // Dispose cross-repo handles too (E3 / task #54) — each holds a Spanner
     // connection; leaving them open leaks on daemon shutdown.
     try { this.repoRouter?.closeAll(); } catch { /* best effort */ }
+    return Promise.allSettled(closing).then(() => undefined);
   }
 
   /**

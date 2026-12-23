@@ -48,6 +48,8 @@ spannercg index
 
 Without spannercg on your `PATH` the hooks do nothing. Note that `core.hooksPath` makes git ignore any hooks you have in `.git/hooks`. With it set, `spannercg uninit` also removes these tracked files; restore them with `git checkout -- .githooks`.
 
+**Warning:** while this is set, checking out a branch runs the hooks committed in that branch, including a third party's, so turn it off with `git config --unset core.hooksPath` before checking out a branch you do not trust.
+
 ## Contribution process
 
 ### Code reviews
